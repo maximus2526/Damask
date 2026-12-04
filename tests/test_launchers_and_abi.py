@@ -496,4 +496,6 @@ def test_mk12_run_wraps_extra_flags_for_basinkv_and_dflash2() -> None:
     assert 'if /I "!ARG:~0,13!"=="--engine-arg="' in run_bat
     assert 'else if /I "!ARG!"=="--engine-arg"' in run_bat
     assert "set EXTRA=!EXTRA! --engine-arg \"!ARG!\"" in run_bat
-    assert "exit /b 0" not in run_bat.split("if \"%~1\"==\"\"", 1)[1].split(")", 1)[0]
+    usage_block = run_bat.replace("\r\n", "\n").split("if \"%~1\"==\"\"", 1)[1].split("\n)\n", 1)[0]
+    assert "exit /b 1" in usage_block, "the no-argument usage block must end with exit /b 1"
+    assert "exit /b 0" not in usage_block

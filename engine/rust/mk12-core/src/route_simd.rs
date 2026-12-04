@@ -42,7 +42,7 @@ pub unsafe fn argmax_f32_avx2(logits: *const f32, n: i32) -> i32 {
     while i + 32 <= n {
         if i + 128 < n {
             asm_prefetch_t0(logits.add(i + 128) as *const u8);
-            asm_prefetch_t0(logits.add(i + 144) as *const u8);
+            asm_prefetch_t0(logits.wrapping_add(i + 144) as *const u8); // may lie past the end: never read
         }
         m0 = _mm256_max_ps(m0, _mm256_loadu_ps(logits.add(i)));
         m1 = _mm256_max_ps(m1, _mm256_loadu_ps(logits.add(i + 8)));
@@ -232,7 +232,7 @@ pub unsafe fn topk_f32_avx2(
     while i + 32 <= nu {
         if i + 256 < nu {
             _mm_prefetch(logits.add(i + 256) as *const i8, _MM_HINT_T0);
-            _mm_prefetch(logits.add(i + 272) as *const i8, _MM_HINT_T0);
+            _mm_prefetch(logits.wrapping_add(i + 272) as *const i8, _MM_HINT_T0); // may lie past the end: never read
         }
         let v0 = _mm256_loadu_ps(logits.add(i));
         let v1 = _mm256_loadu_ps(logits.add(i + 8));

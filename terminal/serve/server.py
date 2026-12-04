@@ -9937,7 +9937,11 @@ def make_handler(svc: Service):
                         with svc.status_lock:
                             for name, value in (("output", content), ("reasoning", reasoning)):
                                 if value:
-                                    combined = self.record[name] + value
+                                    kept = self.record[name]
+                                    if len(kept) >= 262144:   # full: nothing more is kept, and nothing is copied
+                                        self.record[name + "_truncated"] = True
+                                        continue
+                                    combined = kept + value
                                     self.record[name] = combined[:262144]
                                     self.record[name + "_truncated"] |= len(combined) > 262144
                             if usage:

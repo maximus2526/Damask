@@ -47,6 +47,7 @@ td.log
 /mtp/
 /terminal/run-*.bat
 /run-*.bat
+!/run-tests.bat
 /terminal/run-*.sh
 /run-*.sh
 /terminal/strata-*.json

@@ -198,6 +198,35 @@ bool test_workers_12() {
     CHECK(outer.load() == 12, "nested outer task count");
     CHECK(inner.load() == 48, "nested inner task count");
 
+    // A task that throws: the exception comes back on the calling thread once every task has returned, whichever
+    // thread ran the task, the tasks not yet started are skipped, and the pool works as before afterwards.
+    for (const int thrower : {0, 5, 127}) {
+        std::atomic<int> started{0};
+        bool caught = false;
+        try {
+            pool.run(128, [&](int i) {
+                started.fetch_add(1, std::memory_order_relaxed);
+                if (i == thrower) throw std::runtime_error("task " + std::to_string(i));
+            });
+        } catch (const std::runtime_error& e) {
+            caught = std::string(e.what()) == "task " + std::to_string(thrower);
+        }
+        CHECK(caught, "Workers::run did not rethrow the task's exception on the caller");
+        CHECK(started.load() >= 1 && started.load() <= 128, "Workers::run task count after a throw");
+        std::atomic<int> after{0};
+        pool.run(128, [&](int) { after.fetch_add(1, std::memory_order_relaxed); });
+        CHECK(after.load() == 128, "Workers unusable after a task threw");
+    }
+    {   // every task throws: exactly one exception reaches the caller
+        int thrown = 0;
+        try {
+            pool.run(64, [&](int i) { throw std::logic_error(std::to_string(i)); });
+        } catch (const std::logic_error&) {
+            ++thrown;
+        }
+        CHECK(thrown == 1, "Workers::run must deliver one exception when several tasks throw");
+    }
+
     std::printf("PASS: test_workers_12 (0, 1, 12, 128, nested)\n");
     return true;
 }

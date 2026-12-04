@@ -79,6 +79,8 @@ add_custom_command(
   WORKING_DIRECTORY "${MK12_RUST_DIR}"
   DEPENDS
     "${MK12_RUST_DIR}/Cargo.toml"
+    "${MK12_RUST_DIR}/Cargo.lock"
+    "${MK12_RUST_DIR}/.cargo/config.toml"
     "${MK12_RUST_DIR}/src/lib.rs"
     "${MK12_RUST_DIR}/src/pool.rs"
     "${MK12_RUST_DIR}/src/quant_asm.rs"
@@ -242,4 +244,15 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(qwen4_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
   target_link_libraries(qwen4_test PRIVATE strata_kernels ${_mk12_gpu_blas} CUDA::cudart)
   add_test(NAME qwen4_test COMMAND qwen4_test)
+
+  # CPU only: the worker pool, the Aside thread and cpu_experts() against exact ground truth
+  add_executable(mk12_cpu_experts_test src/poly/mk12_cpu_experts_test.cpp src/poly/cpu_experts.cpp)
+  target_include_directories(mk12_cpu_experts_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src/poly)
+  target_link_libraries(mk12_cpu_experts_test PRIVATE strata_quant mk12_core Threads::Threads)
+  if(MSVC)
+    target_compile_options(mk12_cpu_experts_test PRIVATE /W4 /WX)
+    target_compile_definitions(mk12_cpu_experts_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  add_test(NAME mk12_cpu_experts_test COMMAND mk12_cpu_experts_test)
 endif()

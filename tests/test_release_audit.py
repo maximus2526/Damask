@@ -108,10 +108,17 @@ def _git_tracked_files() -> list[Path]:
 # ---------------------------------------------------------------------------
 
 
+def _missing(what: str) -> None:
+    """Skip when a build product is absent, unless PSTRATA_RELEASE=1 says this run audits a release: then fail."""
+    if os.environ.get("PSTRATA_RELEASE") == "1":
+        pytest.fail(f"{what} (PSTRATA_RELEASE=1: a release audit cannot skip this)")
+    pytest.skip(what)
+
+
 def test_binary_smoke_and_help_flags() -> None:
     """strata-poly.exe --help runs without DLL errors and prints all MK-12Strata flags."""
     if not BIN_EXE.is_file():
-        pytest.skip(f"Built binary not present: {BIN_EXE}")
+        _missing(f"Built binary not present: {BIN_EXE}")
 
     proc = subprocess.run(
         [str(BIN_EXE), "--help"],
@@ -146,10 +153,10 @@ def test_binary_smoke_and_help_flags() -> None:
 def test_cuda_sm120_only_embedded_cubins() -> None:
     """cuobjdump --list-elf must show only sm_120 / sm_120a cubins and zero legacy SMs."""
     if not BIN_EXE.is_file():
-        pytest.skip(f"Built binary not present: {BIN_EXE}")
+        _missing(f"Built binary not present: {BIN_EXE}")
     cuobjdump = _find_cuobjdump()
     if cuobjdump is None:
-        pytest.skip("cuobjdump.exe not found on machine")
+        _missing("cuobjdump.exe not found on machine")
 
     proc = subprocess.run(
         [str(cuobjdump), "--list-elf", str(BIN_EXE)],
