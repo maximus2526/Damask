@@ -93,10 +93,17 @@ cmake --build engine\build --target strata-poly --config Release -j 12
 if errorlevel 1 exit /b 1
 
 if not exist bin mkdir bin
-if exist engine\build\strata-poly.exe (
-    copy /Y engine\build\strata-poly.exe bin\strata-poly.exe >nul
-) else if exist engine\build\Release\strata-poly.exe (
-    copy /Y engine\build\Release\strata-poly.exe bin\strata-poly.exe >nul
+set "BUILT_EXE="
+if exist engine\build\strata-poly.exe set "BUILT_EXE=engine\build\strata-poly.exe"
+if not defined BUILT_EXE if exist engine\build\Release\strata-poly.exe set "BUILT_EXE=engine\build\Release\strata-poly.exe"
+if not defined BUILT_EXE (
+    echo [ERROR] The build finished but strata-poly.exe was not found under engine\build.
+    exit /b 1
+)
+copy /Y "!BUILT_EXE!" bin\strata-poly.exe >nul
+if errorlevel 1 (
+    echo [ERROR] Could not replace bin\strata-poly.exe. Stop the running server first, then build again.
+    exit /b 1
 )
 if exist "!CUDA_PATH!\bin\x64\cudart64_13.dll" copy /Y "!CUDA_PATH!\bin\x64\cudart64_13.dll" bin\ >nul
 if exist "!CUDA_PATH!\bin\x64\cublas64_13.dll" copy /Y "!CUDA_PATH!\bin\x64\cublas64_13.dll" bin\ >nul

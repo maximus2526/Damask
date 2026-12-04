@@ -231,6 +231,16 @@ pub unsafe extern "C" fn mk12_ple_gather_dequant(
     )
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn mk12_ple_prefetch_rows(
+    ple_table: *const u8,
+    ple_row_bytes: usize,
+    indices: *const i64,
+    n_rows: usize,
+) -> usize {
+    ple::ple_prefetch_rows(ple_table, ple_row_bytes, indices, n_rows)
+}
+
 // ============================================================================
 // Comprehensive Parity & Ryzen 9 5900X Performance Tests
 // ============================================================================

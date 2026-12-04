@@ -1,6 +1,7 @@
 use core::ffi::c_void;
 use mk12_core::{
     mk12_dequant_iq4_nl_avx2, mk12_dequant_q8_0_avx2, mk12_ple_gather_dequant, mk12_ple_hash_token,
+    mk12_ple_prefetch_rows,
 };
 
 const QK4_NL: usize = 32;
@@ -806,5 +807,85 @@ fn test_ple_gather_dequant_unsupported_types_return_zero_untouched() {
                 "unsupported ple_type={ple_type} corrupted dst[{i}]"
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// mk12_ple_prefetch_rows: advisory page-in of the step's rows (one OS call per 256 rows)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ple_prefetch_rows_rejects_empty_and_null_inputs() {
+    let table = vec![0u8; 72 * 8];
+    let idx = [0i64, 1, 2];
+    unsafe {
+        assert_eq!(mk12_ple_prefetch_rows(core::ptr::null(), 72, idx.as_ptr(), 3), 0);
+        assert_eq!(mk12_ple_prefetch_rows(table.as_ptr(), 72, core::ptr::null(), 3), 0);
+        assert_eq!(mk12_ple_prefetch_rows(table.as_ptr(), 0, idx.as_ptr(), 3), 0);
+        assert_eq!(mk12_ple_prefetch_rows(table.as_ptr(), 72, idx.as_ptr(), 0), 0);
+    }
+}
+
+#[test]
+fn ple_prefetch_rows_hands_over_every_valid_row_across_chunks() {
+    const ROW: usize = 72;
+    const ROWS: usize = 4096;
+    let table = vec![0x5Au8; ROW * ROWS];
+    let before = table.clone();
+    // 16 heads (one decode token), exactly one chunk, one over, and several chunks (a 64-token step)
+    for n in [1usize, 16, 255, 256, 257, 1024, 1500] {
+        let idx: Vec<i64> = (0..n).map(|i| ((i * 2_654_435_761usize) % ROWS) as i64).collect();
+        let handed = unsafe { mk12_ple_prefetch_rows(table.as_ptr(), ROW, idx.as_ptr(), n) };
+        if cfg!(windows) {
+            assert_eq!(handed, n, "n = {n}");
+        } else {
+            assert_eq!(handed, 0, "no page-in call on this platform");
+        }
+    }
+    assert_eq!(table, before, "advisory only: the table is never written");
+}
+
+#[test]
+fn ple_prefetch_rows_skips_negative_indices() {
+    const ROW: usize = 72;
+    let table = vec![0u8; ROW * 64];
+    let idx = [3i64, -1, 7, i64::MIN, 9];
+    let handed = unsafe { mk12_ple_prefetch_rows(table.as_ptr(), ROW, idx.as_ptr(), idx.len()) };
+    assert_eq!(handed, if cfg!(windows) { 3 } else { 0 });
+}
+
+#[test]
+fn ple_prefetch_then_gather_matches_gather_alone() {
+    const HEAD_DIM: usize = 128;
+    const N_HEADS: usize = 16;
+    const ROWS: usize = 512;
+    let row_bytes = (HEAD_DIM / QK4_NL) * core::mem::size_of::<BlockIQ4NL>();
+    let mut rng = Rng(0xC0FF_EE11_2233_4455);
+    let mut table = vec![0u8; ROWS * row_bytes];
+    for b in table.iter_mut() {
+        *b = rng.u8();
+    }
+    // keep every block's FP16 scale finite so the comparison is on ordinary values
+    for blk in 0..(ROWS * HEAD_DIM / QK4_NL) {
+        let at = blk * core::mem::size_of::<BlockIQ4NL>();
+        table[at] = 0x00;
+        table[at + 1] = 0x3C; // +1.0
+    }
+    let idx: Vec<i64> = (0..N_HEADS).map(|h| ((h * 37 + 11) % ROWS) as i64).collect();
+    let mut plain = vec![0f32; N_HEADS * HEAD_DIM];
+    let mut warmed = vec![0f32; N_HEADS * HEAD_DIM];
+    unsafe {
+        assert_eq!(
+            mk12_ple_gather_dequant(PLE_TYPE_IQ4_NL, table.as_ptr(), row_bytes, idx.as_ptr(), N_HEADS, HEAD_DIM, plain.as_mut_ptr()),
+            1
+        );
+        mk12_ple_prefetch_rows(table.as_ptr(), row_bytes, idx.as_ptr(), N_HEADS);
+        assert_eq!(
+            mk12_ple_gather_dequant(PLE_TYPE_IQ4_NL, table.as_ptr(), row_bytes, idx.as_ptr(), N_HEADS, HEAD_DIM, warmed.as_mut_ptr()),
+            1
+        );
+    }
+    for (a, b) in plain.iter().zip(warmed.iter()) {
+        assert_eq!(a.to_bits(), b.to_bits());
     }
 }

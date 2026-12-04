@@ -982,6 +982,7 @@ void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool di
         ck(cudaEventSynchronize((cudaEvent_t) ev_ple_), "ple sync");
         ple_inflight_ = false;
     }
+    const Clock::time_point ple_t0 = Clock::now();   // Stats::ple_ms: the host's own work for the rows
 
     auto hash_token = [&](int t, int32_t tok0, auto&& get_prev) {
         int64_t ctx[8];
@@ -1036,10 +1037,23 @@ void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool di
     }
 
     (void) direct_metal;
+    // The rows' pages, asked of the system before any is read: a row whose page is not in memory takes a hard page
+    // fault, and a token's 16 came one after another on this thread (prefetcht0 never brings a page in).  One call
+    // reads them all at once; for pages in memory it is one system call.  A step of up to kPleBatch tokens asks for
+    // all of its rows here, a wider batch asks token by token on the workers.  STRATA_PLE_PREFETCH=0: as before.
+    static const bool ple_prefetch = [] {
+        const char* v = std::getenv("STRATA_PLE_PREFETCH");
+        return v == nullptr || v[0] != '0';
+    }();
+    constexpr int kPleBatch = 64;
+    const bool prefetch_each = ple_prefetch && n > kPleBatch;
+    if (ple_prefetch && !prefetch_each)
+        mk12_ple_prefetch_rows(ple_table_, ple_row_bytes_, ple_idx_.data(), (size_t) n * (size_t) ple_n_heads_);
     float* emb_dst = h_ple_emb_;
     auto dequant_tok = [&](int t) {
         const int64_t* idx = ple_idx_.data() + (size_t) t * (size_t) ple_n_heads_;
         float* dst = emb_dst + (size_t) t * (size_t) ple_dim_;
+        if (prefetch_each) mk12_ple_prefetch_rows(ple_table_, ple_row_bytes_, idx, (size_t) ple_n_heads_);
         if (mk12_ple_gather_dequant(ple_type_, ple_table_, ple_row_bytes_, idx, (size_t) ple_n_heads_,
                                     (size_t) ple_head_dim_, dst)) {
             return;
@@ -1051,6 +1065,7 @@ void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool di
     };
     if (n >= 4 && workers_) workers_->run(n, dequant_tok);
     else for (int t = 0; t < n; ++t) dequant_tok(t);
+    stats_.ple_ms += ms_since(ple_t0);
 
     const size_t bytes = (size_t) n * (size_t) ple_dim_ * sizeof(float);
     if (n < kStageRows) {

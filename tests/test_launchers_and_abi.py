@@ -460,7 +460,8 @@ def test_mk12_run_no_args_exits_nonzero_prints_usage_no_side_effects() -> None:
     data_dir_existed = (ROOT / "data").exists()
 
     proc = subprocess.run(
-        ["cmd.exe", "/d", "/c", "mk12-run.bat"],
+        # by its full path: with NoDefaultCurrentDirectoryInExePath set, cmd.exe does not look in the working directory
+        ["cmd.exe", "/d", "/c", str(ROOT / "mk12-run.bat")],
         cwd=str(ROOT),
         capture_output=True,
         text=True,

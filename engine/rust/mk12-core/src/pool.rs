@@ -22,6 +22,32 @@ pub type Mk12TaskFn = extern "C" fn(i32, *mut c_void);
 /// Keeps workers hot between RTX 5070 layer gaps (~100-300 us) while sleeping cleanly between prompts.
 const ZEN3_SPINS_BEFORE_SLEEP: u32 = 28_000;
 
+/// Set while a pool that pins its threads to the physical cores is alive. A second pool made
+/// meanwhile (the engine's four staging threads next to its twelve workers) would pin its own
+/// threads to the same logical CPUs, where two spinning ABOVE_NORMAL threads take turns by time
+/// slice: it leaves its threads to the scheduler instead.
+static POOL_OWNS_CORES: AtomicBool = AtomicBool::new(false);
+
+/// Bit k set: a live Aside is pinned to logical CPU 2k + 1. Each Aside gets a CPU of its own.
+static ASIDE_SLOTS: AtomicU32 = AtomicU32::new(0);
+const ASIDE_SLOT_COUNT: u32 = 12;
+
+fn aside_slot_claim() -> Option<u32> {
+    let all = (1u32 << ASIDE_SLOT_COUNT) - 1;
+    let mut cur = ASIDE_SLOTS.load(Ordering::Relaxed);
+    loop {
+        let free = !cur & all;
+        if free == 0 {
+            return None;
+        }
+        let k = free.trailing_zeros();
+        match ASIDE_SLOTS.compare_exchange_weak(cur, cur | (1 << k), Ordering::AcqRel, Ordering::Relaxed) {
+            Ok(_) => return Some(k),
+            Err(now) => cur = now,
+        }
+    }
+}
+
 thread_local! {
     static IN_POOL_TASK: Cell<bool> = const { Cell::new(false) };
 }
@@ -56,6 +82,7 @@ pub struct Mk12Pool {
     /// Serializes concurrent callers (safety guard; single-GPU Qwen4 is single-caller in practice).
     call_lock: Mutex<()>,
     n_threads: i32,
+    pinned: bool, // this pool holds POOL_OWNS_CORES
 }
 
 #[inline(always)]
@@ -113,26 +140,24 @@ mod win_affinity {
             if GetProcessAffinityMask(GetCurrentProcess(), &mut proc_mask, &mut sys_mask) != 0
                 && proc_mask != 0
             {
-                // Prefer even logical CPU IDs (physical cores 0..11 on Ryzen 9 5900X:
-                // CCD0 = 0,2,4,6,8,10; CCD1 = 12,14,16,18,20,22).
-                let preferred_bit = 1usize.checked_shl((core_idx * 2) as u32).unwrap_or(0);
+                // Workers 0..11 take the even logical CPU IDs (physical cores 0..11 on Ryzen 9 5900X:
+                // CCD0 = 0,2,4,6,8,10; CCD1 = 12,14,16,18,20,22). Workers 12.. take the SMT siblings
+                // 3,5,..,23 (1 is an Aside's), so no two workers ever share a logical CPU.
+                let logical = if core_idx < 12 { 2 * core_idx } else { 2 * (core_idx - 12) + 3 };
+                let preferred_bit = 1usize.checked_shl(logical as u32).unwrap_or(0);
                 if (proc_mask & preferred_bit) != 0 {
                     let _ = SetThreadAffinityMask(thread, preferred_bit);
-                    return;
                 }
-                // Fallback: pick the core_idx-th set bit in proc_mask.
-                let mut rem = core_idx;
-                let mut m = proc_mask;
-                while m != 0 {
-                    let bit = m & m.wrapping_neg();
-                    if rem == 0 {
-                        let _ = SetThreadAffinityMask(thread, bit);
-                        return;
-                    }
-                    rem -= 1;
-                    m ^= bit;
-                }
+                // A CPU the process may not use: the thread stays unpinned. Picking the n-th allowed
+                // CPU instead put two hard-pinned spinning workers on one logical CPU.
             }
+        }
+    }
+
+    /// ABOVE_NORMAL priority without an affinity: for threads that must not share a pinned CPU.
+    pub fn raise_priority() {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         }
     }
 }
@@ -141,6 +166,7 @@ mod win_affinity {
 mod win_affinity {
     pub fn configure_zen3_worker(_core_idx: usize) {}
     pub fn configure_zen3_logical(_logical_cpu: usize) {}
+    pub fn raise_priority() {}
 }
 
 #[inline]
@@ -192,8 +218,13 @@ impl Mk12Pool {
             wake_cv: Condvar::new(),
         });
 
-        // Pin caller thread to physical core 0 (CCD0) as well when pool is created.
-        win_affinity::configure_zen3_worker(0);
+        // The first live pool pins its threads, and its caller to physical core 0 (CCD0).
+        let pinned = POOL_OWNS_CORES
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok();
+        if pinned {
+            win_affinity::configure_zen3_worker(0);
+        }
 
         let mut workers = Vec::with_capacity(n_workers);
         for idx in 0..n_workers {
@@ -201,7 +232,7 @@ impl Mk12Pool {
             let core_idx = idx + 1; // Physical cores 1..11 (CCD0: 1..5, CCD1: 6..11)
             let handle = thread::Builder::new()
                 .name(format!("mk12-w{}", core_idx))
-                .spawn(move || worker_loop(s, idx, core_idx))
+                .spawn(move || worker_loop(s, idx, core_idx, pinned))
                 .expect("mk12-core: failed to spawn worker thread");
             workers.push(handle);
         }
@@ -211,6 +242,7 @@ impl Mk12Pool {
             workers,
             call_lock: Mutex::new(()),
             n_threads,
+            pinned,
         }
     }
 
@@ -279,11 +311,18 @@ impl Drop for Mk12Pool {
         for h in self.workers.drain(..) {
             let _ = h.join();
         }
+        if self.pinned {
+            POOL_OWNS_CORES.store(false, Ordering::Release);
+        }
     }
 }
 
-fn worker_loop(shared: Arc<Shared>, idx: usize, core_idx: usize) {
-    win_affinity::configure_zen3_worker(core_idx);
+fn worker_loop(shared: Arc<Shared>, idx: usize, core_idx: usize, pinned: bool) {
+    if pinned {
+        win_affinity::configure_zen3_worker(core_idx);
+    } else {
+        win_affinity::raise_priority();
+    }
     let busy = &shared.busy[idx].0;
     let mut seen = shared.posted.0.load(Ordering::Acquire);
     let mut idle: u32 = 0;
@@ -348,6 +387,7 @@ struct AsideShared {
 pub struct Mk12Aside {
     shared: Arc<AsideShared>,
     th: Option<JoinHandle<()>>,
+    slot: Option<u32>,
 }
 
 impl Mk12Aside {
@@ -363,12 +403,18 @@ impl Mk12Aside {
             wake_cv: Condvar::new(),
         });
         let s = Arc::clone(&shared);
+        // A logical CPU of its own for each live Aside: 1 (the SMT sibling of core 0), then 3, 5, ...
+        // The engine keeps two (the GPU launch and the deferred CPU experts) and posts to both within
+        // a layer: pinned to the same CPU, the launch waited for the deferred experts to finish.
+        let slot = aside_slot_claim();
         let th = thread::Builder::new()
             .name("mk12-aside".to_string())
             .spawn(move || {
-                // Pin Aside to SMT sibling of core 0 (logical CPU 1 on CCD0) with ABOVE_NORMAL priority
-                // so deferred CPU MoE coordination never waits on Windows background scheduler.
-                win_affinity::configure_zen3_logical(1);
+                // ABOVE_NORMAL priority so the coordination never waits on the Windows background scheduler.
+                match slot {
+                    Some(k) => win_affinity::configure_zen3_logical((2 * k + 1) as usize),
+                    None => win_affinity::raise_priority(),
+                }
                 let mut seen: u32 = 0;
                 let mut idle: u32 = 0;
                 while !s.quit.load(Ordering::Acquire) {
@@ -407,7 +453,7 @@ impl Mk12Aside {
                 }
             })
             .expect("mk12-core: failed to spawn aside thread");
-        Self { shared, th: Some(th) }
+        Self { shared, th: Some(th), slot }
     }
 
     #[inline]
@@ -446,6 +492,9 @@ impl Drop for Mk12Aside {
         }
         if let Some(h) = self.th.take() {
             let _ = h.join();
+        }
+        if let Some(k) = self.slot.take() {
+            ASIDE_SLOTS.fetch_and(!(1 << k), Ordering::AcqRel);
         }
     }
 }

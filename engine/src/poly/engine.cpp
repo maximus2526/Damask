@@ -5266,7 +5266,10 @@ bool Engine::read_file(uint8_t* dst, const uint8_t* src, size_t n, bool copy) co
         thread_local Fds raw;
         auto it = raw.fd.find(v->path);
         if (it == raw.fd.end()) it = raw.fd.emplace(v->path, open_uncached(v->path.c_str())).first;
-        if (it->second >= 0 && read_uncached(it->second, dst, off, n)) return true;
+        if (it->second >= 0 && read_uncached(it->second, dst, off, n)) {
+            file_read_bytes_.fetch_add((int64_t) n, std::memory_order_relaxed);
+            return true;
+        }
     }
     auto it = mine.fd.find(v->path);
     if (it == mine.fd.end()) it = mine.fd.emplace(v->path, ::open(v->path.c_str(), O_RDONLY | O_CLOEXEC)).first;
@@ -5277,6 +5280,7 @@ bool Engine::read_file(uint8_t* dst, const uint8_t* src, size_t n, bool copy) co
         done += (size_t) got;
     }
 #endif
+    file_read_bytes_.fetch_add((int64_t) n, std::memory_order_relaxed);
     return true;
 }
 
@@ -5297,6 +5301,7 @@ const Stats& Engine::stats() const {
         all_stats_.tmac_cpu_experts += s.tmac_cpu_experts;
         all_stats_.cpu_ms += s.cpu_ms;
         all_stats_.route_wait_ms += s.route_wait_ms;
+        all_stats_.ple_ms += s.ple_ms;
     }
     return all_stats_;
 }
