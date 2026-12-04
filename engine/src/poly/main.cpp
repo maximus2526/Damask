@@ -10,6 +10,7 @@
 #include "guesses.hpp"
 #include "strata/core/conversation_file.hpp"
 #include "strata/core/conversation_memory.hpp"
+#include "strata/mk12_core.h"
 #include "strata/quant/tmac.hpp"
 #include "strata/spec/draft_policy.hpp"
 #include "strata/spec/suffix_drafter.hpp"
@@ -126,20 +127,20 @@ public:
 
         // The k best, the best first and of equals the lower id.  A token is a candidate only when it beats the
         // worst of the k so far, which is the heap's first; most of a vocabulary never does.
-        auto by_logit = [](const Cand& a, const Cand& b) { return a.logit != b.logit ? a.logit > b.logit : a.id < b.id; };
         const size_t k = s.top_k > 0 ? std::min((size_t) s.top_k, (size_t) n_vocab) : (size_t) n_vocab;
-        cand_.clear();
-        for (int i = 0; i < n_vocab; ++i) {
-            if (cand_.size() == k) {
-                if (!(logits[i] > cand_.front().logit)) continue;   // an equal with a higher id is no better
-                std::pop_heap(cand_.begin(), cand_.end(), by_logit);
-                cand_.back() = {logits[i], i};
-            } else {
-                cand_.push_back({logits[i], i});
-            }
-            std::push_heap(cand_.begin(), cand_.end(), by_logit);
+        cand_.resize(k);
+        if (s.top_k > 0 && k < (size_t) n_vocab) {
+            topk_ids_.resize(k);
+            topk_vals_.resize(k);
+            mk12_topk_f32_avx2(logits, n_vocab, (int32_t) k, topk_ids_.data(), topk_vals_.data());
+            for (size_t i = 0; i < k; ++i) cand_[i] = {topk_vals_[i], topk_ids_[i]};
+        } else {
+            auto by_logit = [](const Cand& a, const Cand& b) {
+                return a.logit != b.logit ? a.logit > b.logit : a.id < b.id;
+            };
+            for (int i = 0; i < n_vocab; ++i) cand_[(size_t) i] = {logits[i], i};
+            std::sort(cand_.begin(), cand_.end(), by_logit);
         }
-        std::sort_heap(cand_.begin(), cand_.end(), by_logit);
 
         if (s.top_p < 1.f) {
             softmax();
@@ -162,7 +163,14 @@ public:
         }
         for (Cand& c : cand_) c.logit /= s.temperature;
         softmax();
-        return cand_[std::discrete_distribution<size_t>(p_.begin(), p_.end())(rng)].id;
+        // Zero-allocation CDF draw (avoids std::discrete_distribution's per-token heap vector allocation)
+        const double u = std::uniform_real_distribution<double>(0.0, 1.0)(rng);
+        double acc = 0.0;
+        for (size_t i = 0; i + 1 < p_.size(); ++i) {
+            acc += p_[i];
+            if (u < acc) return cand_[i].id;
+        }
+        return cand_.back().id;
     }
 
 private:
@@ -201,6 +209,8 @@ private:
     }
 
     std::vector<Cand> cand_;
+    std::vector<int32_t> topk_ids_;
+    std::vector<float> topk_vals_;
     std::vector<float> pen_;
     std::vector<double> p_;
     std::unordered_map<int32_t, int> seen_;

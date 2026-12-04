@@ -2500,23 +2500,7 @@ void Qwen4::output_rows(int first, int rows, float* h) {
 // ---- MoE Routing & Shared Expert (same math as Qwen3.5) ----
 
 void Qwen4::route(int, const float* logits, int32_t, int* ids, float* w, float* probs) const {
-    float mx = logits[0];
-    for (int e = 1; e < n_expert_; ++e) mx = std::max(mx, logits[e]);
-    double all = 0.0;
-    for (int e = 0; e < n_expert_; ++e) all += probs[e] = std::exp(logits[e] - mx);
-    const float inv = (float) (1.0 / all);
-    float sum = 0.f;
-    for (int k = 0; k < n_used_; ++k) {
-        int best = 0;
-        for (int e = 1; e < n_expert_; ++e)
-            if (probs[e] > probs[best]) best = e;
-        ids[k] = best;
-        w[k] = probs[best] * inv;
-        sum += w[k];
-        probs[best] = -1.f;
-    }
-    const float denom = std::max(sum, kMinWeightSum);
-    for (int k = 0; k < n_used_; ++k) w[k] /= denom;
+    mk12_route_top_k_avx2(logits, n_expert_, n_used_, ids, w, probs);
 }
 
 bool Qwen4::route_card(int, int n, int32_t* ids, float* w) {

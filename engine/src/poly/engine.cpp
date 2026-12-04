@@ -22,6 +22,7 @@
 #endif
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/kernels/pdl.hpp"
+#include "strata/mk12_core.h"
 #include "strata/platform/memory.hpp"
 
 #include "gguf_types.hpp"
@@ -586,21 +587,6 @@ void cu_ck(CUresult r, const char* what) {
 }
 
 size_t up_to(size_t n, size_t grain) { return (n + grain - 1) / grain * grain; }
-
-// The largest of n values, as eight maxima side by side: one best-so-far is a chain every compare waits on, and
-// a vocabulary is 150,000 values.
-constexpr int kLanes = 8;
-float largest(const float* x, int n) {
-    float mx[kLanes];
-    std::fill(mx, mx + kLanes, -INFINITY);
-    int i = 0;
-    for (; i + kLanes <= n; i += kLanes)
-        for (int j = 0; j < kLanes; ++j) mx[j] = std::max(mx[j], x[i + j]);
-    float best = -INFINITY;
-    for (int j = 0; j < kLanes; ++j) best = std::max(best, mx[j]);
-    for (; i < n; ++i) best = std::max(best, x[i]);
-    return best;
-}
 
 // The CUDA calls of a card's engine go to its card: a split's engines share the caller's thread (but in read()),
 // and the card is the thread's.  Back to the caller's card at the end.  One engine alone changes nothing.
@@ -11182,8 +11168,7 @@ int32_t Engine::draft(int32_t token, int i, float* prob) {
 }
 
 int most_likely(const float* logits, int n) {
-    const float* at = std::find(logits, logits + n, largest(logits, n));
-    return at == logits + n ? 0 : (int) (at - logits);
+    return mk12_argmax_f32_avx2(logits, n);
 }
 
 }  // namespace strata::poly

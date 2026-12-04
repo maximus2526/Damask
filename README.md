@@ -19,8 +19,9 @@
 PStrata MK
 ├── engine/
 │   ├── rust/mk12-core/       # Статична Rust-бібліотека (-C target-cpu=znver3, LTO fat)
-│   │   ├── src/pool.rs       # Lock-free 12-ядерний CCD-прив'язаний пул потоків під 5900X
+│   │   ├── src/pool.rs       # Lock-free 12-ядерний CCD-прив'язаний пул + pinned Mk12Aside
 │   │   ├── src/quant_asm.rs  # Zen 3 AVX2/FMA3/F16C + inline x86-64 ASM 4-row ядра + SIMD SwiGLU
+│   │   ├── src/route_simd.rs # AVX2/FMA3 MoE-роутер (256->8), 248K argmax і SIMD Top-K семплер
 │   │   └── src/ple.rs        # High-MLP prefetcht0 + AVX2/F16C деквантизація PLE n-gram таблиці
 │   └── src/                  # Мінімальний CUDA sm_120/sm_120a рушій Qwen4 (GDN + QSA + BasinKV + DFlash2)
 ├── terminal/
@@ -33,9 +34,9 @@ PStrata MK
 ### Ключові оптимізації
 - **Тільки Blackwell `sm_120` / `sm_120a`:** жодного `sm_75/80/86/89`, HIP, Metal, SYCL чи 50 зайвих CUDA-модулів — менший бінарник і сотні МБ додаткової VRAM під кеш гарячих MoE-експертів.
 - **Rust + inline x86-64 ASM (`mk12-core`):**
-  - Прив'язка 12 потоків до 12 фізичних ядер Ryzen 9 5900X (без SMT-конкуренції й міграції між CCD), пріоритет `ABOVE_NORMAL`, адаптивний Zen 3 `pause`-спін (~5.4 мкс на батч зі 128 задач).
+  - Прив'язка 12 потоків до 12 фізичних ядер Ryzen 9 5900X (без SMT-конкуренції й міграції між CCD), пріоритет `ABOVE_NORMAL`, адаптивний Zen 3 `pause`-спін (~6 мкс на батч зі 128 задач), плюс виділений lock-free потік `Mk12Aside` (~0.5–0.9 мкс handoff) під `--defer-rank 4`.
   - Усі 6 чотирирядкових (`x4`) ядер під 4-біт кванти (`Q8_0` inline ASM, `Q4_K`, `Q5_K`, `Q6_K`, `IQ4_XS`, `IQ4_NL` 2× unrolled) із 0-ULP біт-в-біт паритетом.
-  - Векторизований AVX2/FMA3 SwiGLU (`mk12_swiglu_clamp_f32`) та 16-way `prefetcht0` PLE-деквантизація без heap-алокацій на крок.
+  - Векторизований AVX2/FMA3 SwiGLU (`mk12_swiglu_clamp_f32`), 16-way `prefetcht0` PLE-деквантизація, SIMD MoE-роутер (`mk12_route_top_k_avx2`, ~11.5 мкс за всі 40 шарів), 248K-vocab `argmax` (~18 мкс) та 32-wide SIMD filter-scan Top-K (~12.6 мкс) із нульовими heap-алокаціями на крок у `cpu_experts` і семплері.
 - **Зашиті дефолти під 12 GB VRAM / 32 GB RAM / PCIe 3.0 x16:**
   - `--threads 12`, `--vram-pool`, `--kv q8_0` (автоматично перемикається на FP16 при `--basinkv`), `--stage-ring 1`, `--tail-skip 4`, `--defer-rank 4`, `--max-context 32768`, `--lock-experts` вимкнено.
   - Для біт-точного режиму достатньо передати `--tail-skip 0 --defer-rank off`.

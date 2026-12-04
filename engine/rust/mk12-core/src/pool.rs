@@ -85,6 +85,22 @@ mod win_affinity {
         fn SetThreadPriority(h_thread: *mut c_void, n_priority: i32) -> i32;
     }
 
+    /// Pin current thread to an explicit Windows logical CPU index and raise priority to ABOVE_NORMAL.
+    pub fn configure_zen3_logical(logical_cpu: usize) {
+        unsafe {
+            let thread = GetCurrentThread();
+            let _ = SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+            let mut proc_mask: usize = 0;
+            let mut sys_mask: usize = 0;
+            if GetProcessAffinityMask(GetCurrentProcess(), &mut proc_mask, &mut sys_mask) != 0 {
+                let bit = 1usize.checked_shl(logical_cpu as u32).unwrap_or(0);
+                if (proc_mask & bit) != 0 {
+                    let _ = SetThreadAffinityMask(thread, bit);
+                }
+            }
+        }
+    }
+
     /// Pin current thread to physical core `core_idx` (even logical CPU `2 * core_idx` on Zen 3 SMT-2)
     /// if allowed by the process affinity mask, and raise thread priority to ABOVE_NORMAL.
     pub fn configure_zen3_worker(core_idx: usize) {
@@ -124,6 +140,7 @@ mod win_affinity {
 #[cfg(not(windows))]
 mod win_affinity {
     pub fn configure_zen3_worker(_core_idx: usize) {}
+    pub fn configure_zen3_logical(_logical_cpu: usize) {}
 }
 
 #[inline]
@@ -308,5 +325,122 @@ fn worker_loop(shared: Arc<Shared>, idx: usize, core_idx: usize) {
         }
         shared.sleepers.0.fetch_sub(1, Ordering::SeqCst);
         idle = 0;
+    }
+}
+
+// ============================================================================
+// Zen 3 High-Priority Pinned Aside Thread (for --defer-rank 4 GPU/CPU overlap)
+// ============================================================================
+
+pub type Mk12VoidFn = extern "C" fn(*mut c_void);
+
+struct AsideShared {
+    cb: AtomicPtr<c_void>,
+    ctx: AtomicPtr<c_void>,
+    posted: CachePadded<AtomicU32>,
+    done: CachePadded<AtomicU32>,
+    sleeping: AtomicBool,
+    quit: AtomicBool,
+    wake_mu: Mutex<u32>,
+    wake_cv: Condvar,
+}
+
+pub struct Mk12Aside {
+    shared: Arc<AsideShared>,
+    th: Option<JoinHandle<()>>,
+}
+
+impl Mk12Aside {
+    pub fn new() -> Self {
+        let shared = Arc::new(AsideShared {
+            cb: AtomicPtr::new(ptr::null_mut()),
+            ctx: AtomicPtr::new(ptr::null_mut()),
+            posted: CachePadded(AtomicU32::new(0)),
+            done: CachePadded(AtomicU32::new(0)),
+            sleeping: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+            wake_mu: Mutex::new(0),
+            wake_cv: Condvar::new(),
+        });
+        let s = Arc::clone(&shared);
+        let th = thread::Builder::new()
+            .name("mk12-aside".to_string())
+            .spawn(move || {
+                // Pin Aside to SMT sibling of core 0 (logical CPU 1 on CCD0) with ABOVE_NORMAL priority
+                // so deferred CPU MoE coordination never waits on Windows background scheduler.
+                win_affinity::configure_zen3_logical(1);
+                let mut seen: u32 = 0;
+                let mut idle: u32 = 0;
+                while !s.quit.load(Ordering::Relaxed) {
+                    let now = s.posted.0.load(Ordering::Acquire);
+                    if now != seen {
+                        seen = now;
+                        let fptr = s.cb.load(Ordering::Relaxed);
+                        let cptr = s.ctx.load(Ordering::Relaxed);
+                        if !fptr.is_null() {
+                            let f: Mk12VoidFn = unsafe { core::mem::transmute(fptr) };
+                            f(cptr);
+                        }
+                        s.done.0.store(now, Ordering::Release);
+                        idle = 0;
+                        continue;
+                    }
+                    idle += 1;
+                    if idle < ZEN3_SPINS_BEFORE_SLEEP {
+                        cpu_pause();
+                        continue;
+                    }
+                    s.sleeping.store(true, Ordering::SeqCst);
+                    {
+                        let mut g = s.wake_mu.lock().unwrap();
+                        while !s.quit.load(Ordering::SeqCst)
+                            && s.posted.0.load(Ordering::SeqCst) == seen
+                        {
+                            g = s.wake_cv.wait(g).unwrap();
+                        }
+                    }
+                    s.sleeping.store(false, Ordering::SeqCst);
+                    idle = 0;
+                }
+            })
+            .expect("mk12-core: failed to spawn aside thread");
+        Self { shared, th: Some(th) }
+    }
+
+    #[inline]
+    pub fn finish(&self) {
+        let want = self.shared.posted.0.load(Ordering::Relaxed);
+        while self.shared.done.0.load(Ordering::Acquire) != want {
+            cpu_pause();
+        }
+    }
+
+    #[inline]
+    pub fn start(&self, cb: Mk12VoidFn, ctx: *mut c_void) {
+        self.finish();
+        self.shared.cb.store(cb as *mut c_void, Ordering::Relaxed);
+        self.shared.ctx.store(ctx, Ordering::Relaxed);
+        let gen = self.shared.posted.0.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        if self.shared.sleeping.load(Ordering::SeqCst) {
+            let mut g = self.shared.wake_mu.lock().unwrap();
+            *g = gen;
+            self.shared.wake_cv.notify_one();
+        }
+    }
+}
+
+impl Drop for Mk12Aside {
+    fn drop(&mut self) {
+        self.finish();
+        self.shared.quit.store(true, Ordering::SeqCst);
+        let gen = self.shared.posted.0.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        {
+            let mut g = self.shared.wake_mu.lock().unwrap();
+            *g = gen;
+            self.shared.wake_cv.notify_one();
+        }
+        if let Some(h) = self.th.take() {
+            let _ = h.join();
+        }
     }
 }

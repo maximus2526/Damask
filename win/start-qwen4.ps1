@@ -53,14 +53,14 @@ $presets = @(
     @{ Key = 'iq4-32k';   Label = 'Qwen4 UD-IQ4_XS    32k   (fastest 4-bit on 12 GB VRAM)';     Model = $iq4Path; Ctx = 32768;  Extra = @() },
     @{ Key = 'q4-64k';    Label = 'Qwen4 UD-Q4_K_XL   64k   (Q8_0 KV, Pi coding sessions)';     Model = $q4Path;  Ctx = 65536;  Extra = @() },
     @{ Key = 'iq4-64k';   Label = 'Qwen4 UD-IQ4_XS    64k   (Q8_0 KV, Pi coding sessions)';     Model = $iq4Path; Ctx = 65536;  Extra = @() },
-    @{ Key = 'q4-128k';   Label = 'Qwen4 UD-Q4_K_XL  128k   (BasinKV sparse KV offload)';       Model = $q4Path;  Ctx = 131072; Extra = @('--engine-arg=--basinkv') },
-    @{ Key = 'iq4-128k';  Label = 'Qwen4 UD-IQ4_XS   128k   (BasinKV sparse KV offload)';       Model = $iq4Path; Ctx = 131072; Extra = @('--engine-arg=--basinkv') },
-    @{ Key = 'q4-exact';  Label = 'Qwen4 UD-Q4_K_XL   32k   (bit-exact: no tail-skip/defer)';   Model = $q4Path;  Ctx = 32768;  Extra = @('--engine-arg=--tail-skip','--engine-arg=0','--engine-arg=--defer-rank','--engine-arg=off') }
+    @{ Key = 'q4-128k';   Label = 'Qwen4 UD-Q4_K_XL  128k   (BasinKV sparse KV offload)';       Model = $q4Path;  Ctx = 131072; Extra = @('--basinkv') },
+    @{ Key = 'iq4-128k';  Label = 'Qwen4 UD-IQ4_XS   128k   (BasinKV sparse KV offload)';       Model = $iq4Path; Ctx = 131072; Extra = @('--basinkv') },
+    @{ Key = 'q4-exact';  Label = 'Qwen4 UD-Q4_K_XL   32k   (bit-exact: no tail-skip/defer)';   Model = $q4Path;  Ctx = 32768;  Extra = @('--tail-skip','0','--defer-rank','off') }
 )
 
 if ($df2Path) {
-    $presets += @{ Key = 'q4-df2';  Label = 'Qwen4 UD-Q4_K_XL   32k   (+ DFlash2 drafter)'; Model = $q4Path;  Ctx = 32768; Extra = @('--engine-arg=--dflash2', "--engine-arg=$df2Path") }
-    $presets += @{ Key = 'iq4-df2'; Label = 'Qwen4 UD-IQ4_XS    32k   (+ DFlash2 drafter)'; Model = $iq4Path; Ctx = 32768; Extra = @('--engine-arg=--dflash2', "--engine-arg=$df2Path") }
+    $presets += @{ Key = 'q4-df2';  Label = 'Qwen4 UD-Q4_K_XL   32k   (+ DFlash2 drafter)'; Model = $q4Path;  Ctx = 32768; Extra = @('--dflash2', $df2Path) }
+    $presets += @{ Key = 'iq4-df2'; Label = 'Qwen4 UD-IQ4_XS    32k   (+ DFlash2 drafter)'; Model = $iq4Path; Ctx = 32768; Extra = @('--dflash2', $df2Path) }
 }
 
 function Show-Menu {
@@ -135,5 +135,6 @@ Write-Host ''
 
 # Run directly in THIS console window so live tok/s, VRAM hit-rate & Pi requests stay visible
 $runBat = Join-Path $Root 'mk12-run.bat'
-& cmd.exe /c "`"$runBat`" `"$modelPath`" $($pick.Ctx) $($pick.Extra -join ' ')"
+$extraArgs = @($pick.Extra)
+& $runBat $modelPath $pick.Ctx @extraArgs
 exit $LASTEXITCODE

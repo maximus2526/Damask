@@ -8,9 +8,10 @@
 mod ple;
 mod pool;
 mod quant_asm;
+mod route_simd;
 
 use std::ffi::c_void;
-use pool::{Mk12Pool, Mk12TaskFn};
+use pool::{Mk12Aside, Mk12Pool, Mk12TaskFn, Mk12VoidFn};
 
 // ============================================================================
 // C ABI Exports (must stay 100% in sync with engine/include/strata/mk12_core.h)
@@ -51,6 +52,62 @@ pub unsafe extern "C" fn mk12_pool_run(
     } else {
         (*pool).run(n_tasks, cb, ctx);
     }
+}
+
+#[no_mangle]
+pub extern "C" fn mk12_aside_create() -> *mut Mk12Aside {
+    Box::into_raw(Box::new(Mk12Aside::new()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_aside_destroy(aside: *mut Mk12Aside) {
+    if !aside.is_null() {
+        drop(Box::from_raw(aside));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_aside_start(aside: *mut Mk12Aside, cb: Mk12VoidFn, ctx: *mut c_void) {
+    if aside.is_null() {
+        cb(ctx);
+    } else {
+        (*aside).start(cb, ctx);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_aside_finish(aside: *mut Mk12Aside) {
+    if !aside.is_null() {
+        (*aside).finish();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_route_top_k_avx2(
+    logits: *const f32,
+    n_expert: i32,
+    n_used: i32,
+    ids: *mut i32,
+    w: *mut f32,
+    probs: *mut f32,
+) {
+    route_simd::route_top_k_avx2(logits, n_expert, n_used, ids, w, probs);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_argmax_f32_avx2(logits: *const f32, n: i32) -> i32 {
+    route_simd::argmax_f32_avx2(logits, n)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_topk_f32_avx2(
+    logits: *const f32,
+    n: i32,
+    k: i32,
+    out_ids: *mut i32,
+    out_logits: *mut f32,
+) -> i32 {
+    route_simd::topk_f32_avx2(logits, n, k, out_ids, out_logits)
 }
 
 #[no_mangle]
@@ -722,5 +779,183 @@ mod tests {
         eprintln!("Zen 3 12-core CCD-pinned pool dispatch: {:.2} us / 128-task batch", us_per_batch);
 
         unsafe { mk12_pool_destroy(pool) };
+    }
+
+    #[test]
+    fn test_route_top8_and_argmax_248k_parity_and_speed() {
+        let mut rng = Rng(0x7777_8888_9999_AAAA);
+
+        // 1. Qwen4 MoE route: 256 experts, top-8 vs scalar reference
+        const NE: usize = 256;
+        const NU: usize = 8;
+        let mut logits = [0.0f32; NE];
+        for v in &mut logits {
+            *v = ((rng.next() % 20000) as f32 - 10000.0) * 0.001;
+        }
+        let mut ids_simd = [0i32; NU];
+        let mut w_simd = [0.0f32; NU];
+        let mut probs_simd = [0.0f32; NE];
+        unsafe {
+            mk12_route_top_k_avx2(
+                logits.as_ptr(),
+                NE as i32,
+                NU as i32,
+                ids_simd.as_mut_ptr(),
+                w_simd.as_mut_ptr(),
+                probs_simd.as_mut_ptr(),
+            );
+        }
+
+        // Exact scalar reference matching qwen4.cpp
+        let mx = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mut probs_ref = [0.0f32; NE];
+        let mut all = 0.0f64;
+        for e in 0..NE {
+            let p = (logits[e] - mx).exp();
+            probs_ref[e] = p;
+            all += p as f64;
+        }
+        let inv = (1.0 / all) as f32;
+        let mut ids_ref = [0i32; NU];
+        let mut w_ref = [0.0f32; NU];
+        let mut sum = 0.0f32;
+        for k in 0..NU {
+            let mut best = 0usize;
+            for e in 1..NE {
+                if probs_ref[e] > probs_ref[best] {
+                    best = e;
+                }
+            }
+            ids_ref[k] = best as i32;
+            w_ref[k] = probs_ref[best] * inv;
+            sum += w_ref[k];
+            probs_ref[best] = -1.0;
+        }
+        let denom = sum.max(6.103_515_6e-5);
+        for k in 0..NU {
+            w_ref[k] /= denom;
+        }
+        assert_eq!(ids_simd, ids_ref, "route top-8 expert IDs mismatch");
+        for k in 0..NU {
+            assert!(
+                (w_simd[k] - w_ref[k]).abs() < 1e-6,
+                "route weight {} mismatch: {} vs {}",
+                k,
+                w_simd[k],
+                w_ref[k]
+            );
+        }
+
+        // Benchmark 40 layers of route (1 full token)
+        let t0 = Instant::now();
+        for _ in 0..1000 {
+            for _ in 0..40 {
+                unsafe {
+                    mk12_route_top_k_avx2(
+                        logits.as_ptr(),
+                        NE as i32,
+                        NU as i32,
+                        ids_simd.as_mut_ptr(),
+                        w_simd.as_mut_ptr(),
+                        probs_simd.as_mut_ptr(),
+                    );
+                }
+            }
+        }
+        let route_us_per_tok = t0.elapsed().as_secs_f64() * 1e6 / 1000.0;
+        eprintln!("mk12_route_top_k_avx2 (40 layers / token): {:.2} us/token", route_us_per_tok);
+
+        // 2. Qwen4 248,320-vocab argmax parity (including tie-breaking) & latency
+        const VOCAB: usize = 248_320;
+        let mut vlogits = vec![-10.0f32; VOCAB];
+        for v in &mut vlogits {
+            *v = ((rng.next() % 10000) as f32 - 5000.0) * 0.002;
+        }
+        vlogits[123_456] = 42.5;
+        vlogits[200_001] = 42.5; // tie: must return first occurrence 123_456!
+        let got_idx = unsafe { mk12_argmax_f32_avx2(vlogits.as_ptr(), VOCAB as i32) };
+        assert_eq!(got_idx, 123_456);
+
+        let t1 = Instant::now();
+        let mut sink = 0i32;
+        for _ in 0..200 {
+            sink ^= unsafe { mk12_argmax_f32_avx2(vlogits.as_ptr(), VOCAB as i32) };
+        }
+        let argmax_us = t1.elapsed().as_secs_f64() * 1e6 / 200.0;
+        assert_eq!(sink, 0);
+        eprintln!("mk12_argmax_f32_avx2 (248,320 vocab): {:.2} us/token", argmax_us);
+
+        // 2b. Qwen4 248,320-vocab top-20 SIMD filter-scan parity (including ties) & latency
+        const TOPK: usize = 20;
+        vlogits[50_000] = 42.5; // earlier tie
+        vlogits[10] = 41.0;
+        vlogits[248_319] = 41.0; // tail tie
+        let mut simd_ids = [0i32; TOPK];
+        let mut simd_vals = [0.0f32; TOPK];
+        let got_k = unsafe {
+            mk12_topk_f32_avx2(
+                vlogits.as_ptr(),
+                VOCAB as i32,
+                TOPK as i32,
+                simd_ids.as_mut_ptr(),
+                simd_vals.as_mut_ptr(),
+            )
+        };
+        assert_eq!(got_k, TOPK as i32);
+
+        let mut ref_pairs: Vec<(f32, i32)> = vlogits
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (v, i as i32))
+            .collect();
+        ref_pairs.sort_by(|a, b| {
+            b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+        });
+        for j in 0..TOPK {
+            assert_eq!(
+                simd_ids[j], ref_pairs[j].1,
+                "topk id mismatch at rank {}: got {} vs ref {}",
+                j, simd_ids[j], ref_pairs[j].1
+            );
+            assert_eq!(
+                simd_vals[j].to_bits(),
+                ref_pairs[j].0.to_bits(),
+                "topk logit mismatch at rank {}",
+                j
+            );
+        }
+        let t_tk = Instant::now();
+        for _ in 0..200 {
+            unsafe {
+                mk12_topk_f32_avx2(
+                    vlogits.as_ptr(),
+                    VOCAB as i32,
+                    TOPK as i32,
+                    simd_ids.as_mut_ptr(),
+                    simd_vals.as_mut_ptr(),
+                );
+            }
+        }
+        let topk_us = t_tk.elapsed().as_secs_f64() * 1e6 / 200.0;
+        eprintln!("mk12_topk_f32_avx2 (248,320 vocab, top-20): {:.2} us/token", topk_us);
+
+        // 3. Aside thread correctness & handoff latency
+        let aside = mk12_aside_create();
+        extern "C" fn bump(ctx: *mut c_void) {
+            let a = unsafe { &*(ctx as *const AtomicI64) };
+            a.fetch_add(1, Ordering::Relaxed);
+        }
+        let cnt = AtomicI64::new(0);
+        let t2 = Instant::now();
+        for _ in 0..200 {
+            unsafe {
+                mk12_aside_start(aside, bump, &cnt as *const AtomicI64 as *mut c_void);
+                mk12_aside_finish(aside);
+            }
+        }
+        let aside_us = t2.elapsed().as_secs_f64() * 1e6 / 200.0;
+        assert_eq!(cnt.load(Ordering::SeqCst), 200);
+        eprintln!("mk12_aside round-trip handoff: {:.2} us", aside_us);
+        unsafe { mk12_aside_destroy(aside) };
     }
 }

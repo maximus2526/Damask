@@ -21,6 +21,20 @@ void mk12_pool_destroy(Mk12Pool* pool);
 int32_t mk12_pool_threads(const Mk12Pool* pool);
 void mk12_pool_run(Mk12Pool* pool, int32_t n_tasks, Mk12TaskFn fn, void* ctx);
 
+// ---- Zen 3 High-Priority Pinned Aside Thread (for --defer-rank 4 GPU/CPU overlap) ----
+typedef struct Mk12Aside Mk12Aside;
+typedef void (*Mk12VoidFn)(void* ctx);
+
+Mk12Aside* mk12_aside_create(void);
+void mk12_aside_destroy(Mk12Aside* aside);
+void mk12_aside_start(Mk12Aside* aside, Mk12VoidFn fn, void* ctx);
+void mk12_aside_finish(Mk12Aside* aside);
+
+// ---- Zen 3 AVX2/FMA3 MoE Router (256 experts top-8) & 248K-Vocab Argmax / Top-K ----
+void mk12_route_top_k_avx2(const float* logits, int32_t n_expert, int32_t n_used, int32_t* ids, float* w, float* probs);
+int32_t mk12_argmax_f32_avx2(const float* logits, int32_t n);
+int32_t mk12_topk_f32_avx2(const float* logits, int32_t n, int32_t k, int32_t* out_ids, float* out_logits);
+
 // ---- Zen 3 AVX2 + FMA3 + F16C + Inline ASM 4-Row Shared-Activation Quant Kernels ----
 // All signatures match strata::quant::DotX4Fn:
 //   void (*)(int n, float out[4], const void* w_base, size_t row_bytes, const void* a)

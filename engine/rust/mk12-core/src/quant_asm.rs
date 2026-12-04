@@ -813,7 +813,7 @@ pub unsafe fn dot_q8_0_q8_0_x4(
 // ============================================================================
 #[inline]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn fast_exp_ps_avx2(x: __m256) -> __m256 {
+pub(crate) unsafe fn fast_exp_ps_avx2(x: __m256) -> __m256 {
     let hi = _mm256_set1_ps(88.3762626647949);
     let lo = _mm256_set1_ps(-88.3762626647949);
     let x = _mm256_min_ps(_mm256_max_ps(x, lo), hi);

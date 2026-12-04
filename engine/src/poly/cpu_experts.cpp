@@ -9,6 +9,7 @@
 #include "strata/quant/types.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -74,7 +75,7 @@ struct Rows {
     size_t row(int64_t n) const { return (size_t) (n / act_blck) * act_block; }
 };
 
-Rows rows_of(int type) {
+Rows rows_of_uncached(int type) {
     Rows r;
     const Q::TypeInfo* t = Q::type_info(type);
     if (t == nullptr) return r;
@@ -91,8 +92,6 @@ Rows rows_of(int type) {
     if (dot == nullptr || act == nullptr) return r;
     r.dot = dot->fn;
     r.dots = Q::dot_rows_kernel(t->type, arith);
-    // the layer's four-row kernel of dot's own level only: one of another level (AVX-512 beside the AVX2 Q4_K the
-    // table keeps) need not give dot's bits.  cpu_x4_test checks that each one taken here does.
     const Q::DotX4Kernel* x4 = Q::dot_x4_kernel(t->type, arith, dot->isa);
     if (x4 != nullptr && x4->isa == dot->isa) r.x4 = x4->fn;
     r.act = act->fn;
@@ -101,6 +100,20 @@ Rows rows_of(int type) {
     r.act_block = a->bytes;
     r.act_type = (int) t->act;
     return r;
+}
+
+// O(1) cached kernel lookup: eliminates 120 std::stable_sort() dispatch scans per token in cpu_experts().
+const Rows& rows_of(int type) {
+    constexpr int kCacheSize = 64;
+    static const std::array<Rows, kCacheSize> table = [] {
+        std::array<Rows, kCacheSize> a{};
+        for (int i = 0; i < kCacheSize; ++i) a[(size_t) i] = rows_of_uncached(i);
+        return a;
+    }();
+    if (type >= 0 && type < kCacheSize) return table[(size_t) type];
+    static thread_local Rows fallback;
+    fallback = rows_of_uncached(type);
+    return fallback;
 }
 
 constexpr int kUses = 8;   // an expert's uses taken together by the gate and up products
@@ -147,57 +160,29 @@ void Workers::run(int n, const std::function<void(int)>& fn) {
     mk12_pool_run(pool_, n, trampoline, const_cast<void*>(static_cast<const void*>(&fn)));
 }
 
-Aside::Aside() : th_([this] { loop(); }) {}
+Aside::Aside() : aside_(mk12_aside_create()) {}
 
 Aside::~Aside() {
-    quit_.store(true);
-    posted_.fetch_add(1);
-    posted_.notify_all();
-    th_.join();
-}
-
-// It pauses between functions, as an idle worker does, and sleeps once that has gone on for long: the next comes a
-// few hundred microseconds after the last while a model answers.
-void Aside::loop() {
-    lower_background_thread_priority();
-    uint32_t seen = 0;
-    int idle = 0;
-    while (true) {
-        const uint32_t now = posted_.load(std::memory_order_acquire);
-        if (quit_.load(std::memory_order_relaxed)) return;
-        if (now != seen) {
-            seen = now;
-            try {
-                (*fn_)();
-            } catch (...) {
-                failed_ = std::current_exception();
-            }
-            done_.store(now, std::memory_order_release);
-            idle = 0;
-            continue;
-        }
-        if (++idle < kSpinsBeforeSleep) {
-            strata_cpu_pause();
-            continue;
-        }
-        // start() counts posted_ up before it reads sleeping_, and wait() returns at once when posted_ has moved
-        sleeping_.store(true);
-        posted_.wait(seen);
-        sleeping_.store(false);
-        idle = 0;
-    }
+    mk12_aside_destroy(aside_);
+    aside_ = nullptr;
 }
 
 void Aside::start(const std::function<void()>& fn) {
-    finish();   // one function at a time: the one before is done first
+    finish();
     fn_ = &fn;
-    posted_.fetch_add(1);
-    if (sleeping_.load()) posted_.notify_one();
+    auto trampoline = [](void* ctx) {
+        Aside* self = static_cast<Aside*>(ctx);
+        try {
+            (*self->fn_)();
+        } catch (...) {
+            self->failed_ = std::current_exception();
+        }
+    };
+    mk12_aside_start(aside_, trampoline, this);
 }
 
 void Aside::finish() {
-    const uint32_t want = posted_.load(std::memory_order_relaxed);
-    while (done_.load(std::memory_order_acquire) != want) strata_cpu_pause();
+    mk12_aside_finish(aside_);
     if (failed_) std::rethrow_exception(std::exchange(failed_, nullptr));
 }
 
@@ -315,20 +300,44 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
     const size_t au_step = own_act ? au_bytes : a_bytes;
 
     // The uses of one expert next to each other (by), and where each expert's run of them starts (run).
+    // Zero-allocation stable insertion sort for small n (decode: 1..8, MTP verify: <=48) avoids MSVC
+    // std::stable_sort() heap alloc/free on every MoE layer (40x/token).
     by.resize((size_t) n);
     std::iota(by.begin(), by.end(), 0);
-    std::stable_sort(by.begin(), by.end(), [&](int a, int b) { return experts[a].gate < experts[b].gate; });
+    if (n <= 48) {
+        int* bp = by.data();
+        for (int i = 1; i < n; ++i) {
+            const int key = bp[i];
+            const void* key_gate = experts[key].gate;
+            int j = i - 1;
+            while (j >= 0 && experts[bp[j]].gate > key_gate) {
+                bp[j + 1] = bp[j];
+                --j;
+            }
+            bp[j + 1] = key;
+        }
+    } else {
+        std::stable_sort(by.begin(), by.end(), [&](int a, int b) { return experts[a].gate < experts[b].gate; });
+    }
     run.clear();
     for (int i = 0; i < n; ++i)
         if (i == 0 || experts[by[(size_t) i]].gate != experts[by[(size_t) i - 1]].gate) run.push_back(i);
     const int n_run = (int) run.size();
     run.push_back(n);
-    // the runs in the order their products are taken: the late experts' last, so their reads go on meanwhile
+    // the runs in the order their products are taken: the late experts' last, so their reads go on meanwhile.
+    // Zero-allocation two-pass stable partition using thread_local scratch.
     static thread_local std::vector<int> order;
     order.resize((size_t) n_run);
-    std::iota(order.begin(), order.end(), 0);
-    if (late)
-        std::stable_partition(order.begin(), order.end(), [&](int u) { return !late[by[(size_t) run[(size_t) u]]]; });
+    if (late) {
+        int* op = order.data();
+        int w = 0;
+        for (int u = 0; u < n_run; ++u)
+            if (!late[by[(size_t) run[(size_t) u]]]) op[w++] = u;
+        for (int u = 0; u < n_run; ++u)
+            if (late[by[(size_t) run[(size_t) u]]]) op[w++] = u;
+    } else {
+        std::iota(order.begin(), order.end(), 0);
+    }
 
     float* hp = h.data();
     const int* byp = by.data();

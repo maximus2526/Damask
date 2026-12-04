@@ -37,9 +37,7 @@ private:
     Mk12Pool* pool_ = nullptr;
 };
 
-/// A thread of its own that runs one function at a time beside the caller: start() hands it over, finish() returns
-/// once it has run and throws what it threw.  Workers::run() returns when every task of a batch is done, so work
-/// handed to one of its tasks held the whole batch up while it ran.
+/// High-priority Zen 3 CCD0-pinned async helper thread (mk12-core) for --defer-rank 4 GPU/CPU overlap.
 class Aside {
 public:
     Aside();
@@ -51,14 +49,9 @@ public:
     void finish();
 
 private:
-    void loop();
-
     const std::function<void()>* fn_ = nullptr;
     std::exception_ptr failed_;
-    alignas(64) std::atomic<uint32_t> posted_{0};
-    alignas(64) std::atomic<uint32_t> done_{0};
-    std::atomic<bool> sleeping_{false}, quit_{false};
-    std::thread th_;   ///< last: the constructor starts it, and loop() reads the members above
+    Mk12Aside* aside_ = nullptr;
 };
 
 /// One routed expert of a token: its three matrices in the GGUF, its router weight, and which of the call's tokens

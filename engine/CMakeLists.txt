@@ -83,6 +83,7 @@ add_custom_command(
     "${MK12_RUST_DIR}/src/pool.rs"
     "${MK12_RUST_DIR}/src/quant_asm.rs"
     "${MK12_RUST_DIR}/src/ple.rs"
+    "${MK12_RUST_DIR}/src/route_simd.rs"
   COMMENT "Building mk12-core (Rust znver3 + AVX2/FMA3/F16C + inline ASM)"
 )
 add_custom_target(mk12_core_build ALL DEPENDS "${MK12_RUST_LIB}")
