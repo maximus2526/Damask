@@ -24,7 +24,7 @@ Damask
 │   │   ├── src/pool.rs       # Lock-free 12-core CCD-pinned pool + pinned Mk12Aside
 │   │   ├── src/quant_asm.rs  # Zen 3 AVX2/FMA3/F16C + inline x86-64 ASM 4-row kernels + SIMD SwiGLU
 │   │   ├── src/route_simd.rs # AVX2/FMA3 MoE router (256->8), 248K argmax and SIMD Top-K sampler
-│   │   └── src/ple.rs        # High-MLP prefetcht0 + AVX2/F16C dequantization of the PLE n-gram table
+│   │   └── src/ple.rs        # One-call OS page-in (PrefetchVirtualMemory) + AVX2/F16C dequantization of the PLE n-gram table
 │   └── src/                  # Minimal CUDA sm_120/sm_120a Qwen4 engine (GDN + QSA + BasinKV + DFlash2)
 ├── terminal/
 │   ├── serve/                # OpenAI + Anthropic API HTTP server and Monitor
@@ -94,7 +94,7 @@ The `UD-Q4_K_XL` presets (`q4-*`) were not measured: that model file was not on 
 mk12-build.bat
 run-tests.bat
 ```
-`mk12-build.bat` runs the Rust/ASM parity tests (`cargo test --release`), builds `mk12_core.lib` for `znver3` and compiles `bin\strata-poly.exe` for CUDA 13 `sm_120`. `run-tests.bat` runs the whole integration test suite (`mk12-core`, server/tokenizer, Rust↔C ABI sync, launcher validation and the `sm_120` binary audit).
+`mk12-build.bat` runs the Rust/ASM parity tests (`cargo test --release`), builds `mk12_core.lib` for `znver3` and compiles `bin\strata-poly.exe` for CUDA 13 `sm_120`. `run-tests.bat` runs the whole integration test suite (`mk12-core`, server/tokenizer, Rust↔C ABI sync, launcher validation and the `sm_120` binary audit). `run-tests.bat --release` is the release gate: a missing `bin\strata-poly.exe` or `cuobjdump` fails instead of being skipped. `set MK12_BUILD_JOBS=4` before `mk12-build.bat` limits the parallel compile jobs on a busy machine. The CPU-only C++ tests (`mk12_cpu_experts_test`, `cpu_x4_test`) are built with `cmake -S engine -B engine\build -DSTRATA_BUILD_TESTS=ON` and run by `run-tests.bat` when present.
 
 ---
 

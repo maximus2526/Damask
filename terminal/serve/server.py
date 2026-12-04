@@ -2982,6 +2982,7 @@ class StrataEngine:
         silence_grace_cap = max(allow, silence)
         silence_grace_used = 0.0
         last_silence_act = self._activity() if allow > 0 else None
+        silence_act_stale = False                         # a line came since last_silence_act was read
         try:
             while True:
                 wait = 10.0
@@ -3015,6 +3016,9 @@ class StrataEngine:
                 except queue.Empty:
                     if cancel.is_set():
                         return
+                    if silence_act_stale:                 # the baseline, once the engine pauses: not a probe a token
+                        silence_act_stale = False
+                        last_silence_act = self._activity()
                     if stall_s > 0:
                         try:
                             self._stall_check(heard, stall_state, stall_s, phase=solo_phase)
@@ -3034,7 +3038,10 @@ class StrataEngine:
                 beat = heard
                 silence_grace_used = 0.0
                 if allow > 0:
-                    last_silence_act = self._activity()
+                    # The process's CPU and I/O counters are only compared after `allow` seconds of silence.  Read here
+                    # they cost three system calls for every token (50-100 us of a 10 ms token); the first idle poll
+                    # after the line (at most 0.5 s later) reads them instead.
+                    silence_act_stale = True
                 if stall_state:
                     stall_state.clear()
                 if line.startswith("T "):
@@ -9930,7 +9937,11 @@ def make_handler(svc: Service):
                         with svc.status_lock:
                             for name, value in (("output", content), ("reasoning", reasoning)):
                                 if value:
-                                    combined = self.record[name] + value
+                                    kept = self.record[name]
+                                    if len(kept) >= 262144:   # full: nothing more is kept, and nothing is copied
+                                        self.record[name + "_truncated"] = True
+                                        continue
+                                    combined = kept + value
                                     self.record[name] = combined[:262144]
                                     self.record[name + "_truncated"] |= len(combined) > 262144
                             if usage:

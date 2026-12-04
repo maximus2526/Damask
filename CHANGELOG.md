@@ -2,11 +2,33 @@
 
 All notable changes to **Damask** (built on [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata) specifically for **Qwen4-35B-A3B 4-bit** on an **RTX 5070 12 GB + Ryzen 9 5900X + 32 GB RAM**).
 
-## [Unreleased]
+## [Unreleased] — performance and review pass (`perf/rust-asm-hotpaths`)
 
-- Renamed the project from **PStrata MK** to **Damask**: launchers (`Damask-START.bat`, `win\start-damask.cmd`, `win\stop-damask.cmd`, `win\pi-gui-damask.cmd`), desktop shortcuts, environment variables (`DAMASK_QWEN4_Q4`, `DAMASK_QWEN4_IQ4`, `DAMASK_DFLASH2`) and the run config (`data\damask-run.json`). The engine binary keeps its old `--help` wording until the next build.
-- Fixed `mk12-run.bat`: with delayed expansion on, the `!` in the inline Python that writes the run config was eaten by `cmd`, so the server never started.
-- `README.md` and `CHANGELOG.md` translated to English; added a "Measured performance" section with numbers from the target machine for the 32K, 64K, 128K and DFlash2 presets.
+### Performance
+- **PLE table page-in (`src/ple.rs`, `Qwen4::prepare_ple`):** the 16 random rows a token reads from the 11.52 GiB mmap'd table are now requested from the OS in one `PrefetchVirtualMemory` call (`mk12_ple_prefetch_rows`) before the gather. `prefetcht0` never pages anything in, so a row that was not resident used to cost one synchronous hard fault each, one after another. Measured on the same machine under the same load: **5038 µs → 585 µs per token** with cold rows, 5 µs when they are resident. `STRATA_PLE_PREFETCH=0` switches it off.
+- **One logical CPU per `Mk12Aside` (`src/pool.rs`):** the engine keeps two Aside threads (the GPU launch and the deferred CPU experts of `--defer-rank 4`) and both were pinned to logical CPU 1, so the GPU launch of a layer waited for the deferred experts to finish. Each live Aside now takes its own SMT sibling (1, 3, 5, …). The second task's wait fell from **751 µs mean / 34 ms worst to 16 µs / 3.2 ms** (`tests/aside_overlap_test.rs`).
+- **One pool owns the pinned cores:** a second pool created while the first is alive (the four staging threads) no longer pins its spinning threads onto the same logical CPUs as the twelve workers; workers 12+ go to SMT siblings instead of sharing a CPU with another worker.
+- **Server:** the `psutil` activity probe ran on every line the engine printed; it now runs on the first idle poll only. The API monitor stops copying a captured stream once its 256 KiB buffer is full.
+- **Where the CPU experts stand (`examples/dot_x4_bench.rs`):** the four-row IQ4_XS kernel runs at ~15 GiB/s of weights on one thread when the matrix is in cache and ~8.8 GiB/s when it comes from RAM; twelve threads together reach ~36 GiB/s on weights from RAM (4.1× one thread, where in cache they reach 114 GiB/s). The CPU experts are therefore bound by the dual-channel DDR4 memory bus, not by the kernel: a faster kernel would not raise tokens/s, only fewer expert bytes read on the CPU per token would (more experts in VRAM, `--tail-skip`, a smaller quant).
+- Checked against upstream PolyStrata (`df2c3ff`, 2026-12-04) and Strata 0.2.27: every Qwen4 engine change there (fused MoE/GR kernels, `full_snaps_`, PDL, the `--kv-resident` QSA fix, the MTP and `block_sum` fixes) is already in this tree; the newer upstream commits are Metal/HIP only.
+- The end-to-end tokens/s effect of the above has not been benchmarked yet (the GPU was in use while this was written); the numbers are per-step measurements.
+
+### Renamed
+- The project is now **Damask** (was PStrata MK): launchers (`Damask-START.bat`, `win\start-damask.cmd`, `win\stop-damask.cmd`, `win\pi-gui-damask.cmd`), desktop shortcuts, environment variables (`DAMASK_QWEN4_Q4`, `DAMASK_QWEN4_IQ4`, `DAMASK_DFLASH2`, `DAMASK_RELEASE`) and the run config (`data\damask-run.json`). GitHub redirects the old repository address.
+- `README.md` and `CHANGELOG.md` are in English; the README has a "Measured performance" section.
+
+### Fixes
+- `Workers::run` is exception safe: a task that throws no longer unwinds through the Rust pool (undefined behaviour); the exception is rethrown on the calling thread and the pool stays usable.
+- `mk12-build.bat` fails when `strata-poly.exe` was not produced or `bin\strata-poly.exe` could not be replaced (a running server holds it open) instead of reporting success with the old binary. It finds other Visual Studio 2019/2022 editions through `vswhere`, and `MK12_BUILD_JOBS` sets the number of parallel jobs.
+- `mk12-run.bat`: the context argument is optional (`mk12-run.bat model.gguf --basinkv` used to swallow `--basinkv` as the context); a missing model file is reported before anything is created; paths that contain `)`, `&` or spaces work; CRLF line endings.
+- `win\start-qwen4.ps1` stopped the wrong process property (`ProcessId` → `Id`); `win\start-damask.cmd` returns the launcher's exit code; `win\pi-gui-damask.cmd` no longer breaks on a `)` in the path.
+- `route_simd.rs`: prefetch addresses past the end of the logits are formed with `wrapping_add` (was undefined behaviour by the letter, never read).
+- CMake rebuilds `mk12_core.lib` when `Cargo.lock` or `.cargo/config.toml` change.
+
+### Tests and diagnostics
+- Per-request stderr line with where the host time went (CPU experts, router wait, PLE rows) and how many MiB of experts were read from the model files.
+- `run-tests.bat --release` (`DAMASK_RELEASE=1`): a missing `bin\strata-poly.exe` or `cuobjdump` fails the release audit instead of skipping it. `run-tests.bat` also runs the CPU-only C++ tests when they are built and uses `data\tokenizer` for the tokenizer tests when it exists.
+- `mk12_cpu_experts_test` and `cpu_x4_test` are CMake targets under `-DSTRATA_BUILD_TESTS=ON` (the second existed as a source file only). **60 Rust tests**, 2 CPU-only C++ tests, 163 Python tests.
 
 ## [v1.0.0] — 2026-12-04
 
@@ -25,5 +47,5 @@ All notable changes to **Damask** (built on [PolyStrata](https://github.com/simp
 ### Launching, Pi Harness / Pi GUI and testing
 - Added the console launcher **`Damask-START.bat`** / `win\start-qwen4.ps1` with auto-detection of `UD-Q4_K_XL`, `UD-IQ4_XS` and `DFlash2`, stopping of previous processes on `:8080`, and a desktop shortcut generator (`win\create-desktop-shortcuts.ps1`).
 - Added a detailed **Pi Harness / Pi GUI** guide to `README.md` (including `thinkingLevelMap` for `xhigh`, `BasinKV` at 128K and recommendations for 32 GB RAM).
-- Added a full automated test suite (`run-tests.bat`): **55 Rust tests** (`mk12-core` unit + 6 integration packages), **2 C++20 tests** (`mk12_cpu_experts_test` with `/W4 /WX` and the 0-ULP `cpu_x4_test` across all 6 formats) and **163 Python tests** (server, Pi Harness XML tool calls, Qwen4 thinking levels, tokenizer, 1:1 Rust↔C ABI sync, launcher validation and the `cuobjdump` `sm_120` audit).
+- Added a full automated test suite (`run-tests.bat`): **55 Rust tests** (`mk12-core` unit + 6 integration packages), **2 C++20 tests** (`mk12_cpu_experts_test` with `/W4 /WX` and the 0-ULP `cpu_x4_test` across all 6 formats; built with `-DSTRATA_BUILD_TESTS=ON`) and **163 Python tests** (server, Pi Harness XML tool calls, Qwen4 thinking levels, tokenizer, 1:1 Rust↔C ABI sync, launcher validation and the `cuobjdump` `sm_120` audit).
 - Fixed edge-case bugs found by the tests: a TOCTOU race in `Mk12Aside::drop`, guards against `n_expert <= 0` / `n_used > n_expert` in `mk12_route_top_k_avx2`, and a guard against negative `n` in all 6 `dot_*_x4` kernels.

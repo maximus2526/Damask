@@ -18,6 +18,9 @@ if exist "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\B
 ) else if exist "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" (
     set "VCVARS=C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
 )
+rem Any other VS 2019/2022 edition or install folder (Professional, Enterprise, another drive)
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not defined VCVARS if exist "!VSWHERE!" for /f "usebackq delims=" %%I in (`"!VSWHERE!" -latest -products * -version "[16.0,18.0)" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do if exist "%%I\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%%I\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS (
     echo [ERROR] MSVC vcvars64.bat not found! Install Visual Studio C++ Build Tools.
     exit /b 1
@@ -88,15 +91,24 @@ cmake -S engine -B engine\build !GEN_ARG! ^
 if errorlevel 1 exit /b 1
 
 echo.
-echo [3/3] Compiling strata-poly.exe (12 parallel jobs)...
-cmake --build engine\build --target strata-poly --config Release -j 12
+rem MK12_BUILD_JOBS=4 mk12-build.bat keeps a machine that is busy with something else responsive
+if not defined MK12_BUILD_JOBS set "MK12_BUILD_JOBS=%NUMBER_OF_PROCESSORS%"
+echo [3/3] Compiling strata-poly.exe (!MK12_BUILD_JOBS! parallel jobs)...
+cmake --build engine\build --target strata-poly --config Release -j !MK12_BUILD_JOBS!
 if errorlevel 1 exit /b 1
 
 if not exist bin mkdir bin
-if exist engine\build\strata-poly.exe (
-    copy /Y engine\build\strata-poly.exe bin\strata-poly.exe >nul
-) else if exist engine\build\Release\strata-poly.exe (
-    copy /Y engine\build\Release\strata-poly.exe bin\strata-poly.exe >nul
+set "BUILT_EXE="
+if exist engine\build\strata-poly.exe set "BUILT_EXE=engine\build\strata-poly.exe"
+if not defined BUILT_EXE if exist engine\build\Release\strata-poly.exe set "BUILT_EXE=engine\build\Release\strata-poly.exe"
+if not defined BUILT_EXE (
+    echo [ERROR] The build finished but strata-poly.exe was not found under engine\build.
+    exit /b 1
+)
+copy /Y "!BUILT_EXE!" bin\strata-poly.exe >nul
+if errorlevel 1 (
+    echo [ERROR] Could not replace bin\strata-poly.exe. Stop the running server first, then build again.
+    exit /b 1
 )
 if exist "!CUDA_PATH!\bin\x64\cudart64_13.dll" copy /Y "!CUDA_PATH!\bin\x64\cudart64_13.dll" bin\ >nul
 if exist "!CUDA_PATH!\bin\x64\cublas64_13.dll" copy /Y "!CUDA_PATH!\bin\x64\cublas64_13.dll" bin\ >nul

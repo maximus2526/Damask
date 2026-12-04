@@ -1896,6 +1896,7 @@ int serve(Session& ss) {
         }
 
         const strata::poly::Stats before = engine.stats();
+        const int64_t read_before = engine.file_read_bytes();
         int64_t resume = 0;
         Session::Result r;
         int32_t first = -1;   // the token BGEN's read picks
@@ -1999,6 +2000,13 @@ int serve(Session& ss) {
             std::fprintf(stderr, ", drafts accepted %lld of %lld\n", (long long) r.guessed_right, (long long) r.guessed);
         else
             std::fprintf(stderr, "\n");
+        {   // where the host's time went: what the card waits for between layers
+            const strata::poly::Stats& host = engine.stats();
+            std::fprintf(stderr, "strata serve: host time of %.0f ms: CPU experts %.0f ms, router wait %.0f ms, PLE rows %.0f ms; "
+                                 "%.1f MiB of experts read from the model files\n",
+                         r.prompt_ms + r.decode_ms, host.cpu_ms - before.cpu_ms, host.route_wait_ms - before.route_wait_ms,
+                         host.ple_ms - before.ple_ms, (double) (engine.file_read_bytes() - read_before) / (1 << 20));
+        }
         // DONE <generated> <prompt> <prompt ms> <decode ms> <finish> <drafts accepted> <drafts offered> <reused>
         //      <experts from VRAM> <experts> <RAM blobs> <file blobs> <file MB> <prompt tokens read> <offloaded>
         const strata::poly::Stats& now = engine.stats();

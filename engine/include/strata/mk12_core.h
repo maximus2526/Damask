@@ -62,6 +62,10 @@ void mk12_ple_hash_token(const int64_t* ctx, size_t ngram, size_t per_gram, cons
 int32_t mk12_ple_gather_dequant(uint32_t ple_type, const uint8_t* ple_table, size_t ple_row_bytes,
                                 const int64_t* indices, size_t n_heads, size_t head_dim, float* dst);
 
+// Page in n_rows random rows of the mapped PLE table with one OS call per 256 rows (PrefetchVirtualMemory):
+// parallel disk reads in place of one hard page fault after another. Advisory only; returns the rows handed over.
+size_t mk12_ple_prefetch_rows(const uint8_t* ple_table, size_t ple_row_bytes, const int64_t* indices, size_t n_rows);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

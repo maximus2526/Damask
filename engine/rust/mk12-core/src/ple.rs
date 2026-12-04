@@ -8,6 +8,9 @@
 //! 1. Compute all n-gram hash indices in a tight loop with zero heap allocation.
 //! 2. Issue `prefetcht0` for ALL `n_heads` random rows (and secondary cache lines) UP FRONT before
 //!    touching head 0, saturating Zen 3's 22-entry Line Fill Buffer (MLP).
+//!    `prefetcht0` only helps rows whose pages are already resident: it never faults a page in. On a
+//!    32 GB machine the table does not stay resident, so `ple_prefetch_rows` first asks the OS to
+//!    page in every row of the step in ONE call (parallel disk reads instead of serial hard faults).
 //! 3. Dequantize `IQ4_NL` and `Q8_0` directly into FP32 using 256-bit AVX2 + F16C (`vpshufb`,
 //!    `vpmovsxbd`, `vcvtdq2ps`, `vcvtph2ps`, `vmulps`) with 0-ULP bit-exact parity vs scalar.
 
@@ -20,6 +23,85 @@ use crate::quant_asm::{
 /// GGML type IDs matching `strata::quant::Type`
 const TYPE_Q8_0: u32 = 8;
 const TYPE_IQ4_NL: u32 = 20;
+
+/// Most ranges handed to the OS in one call: 256 entries are 4 KiB of stack (16 tokens x 16 heads).
+const PREFETCH_CHUNK: usize = 256;
+
+#[cfg(windows)]
+mod os {
+    use core::ffi::c_void;
+
+    /// `WIN32_MEMORY_RANGE_ENTRY`
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct MemRange {
+        pub addr: *mut c_void,
+        pub bytes: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn PrefetchVirtualMemory(
+            process: *mut c_void,
+            n: usize,
+            ranges: *const MemRange,
+            flags: u32,
+        ) -> i32;
+        pub fn GetCurrentProcess() -> *mut c_void;
+    }
+}
+
+/// Asks the OS to page in `n_rows` random rows of the mapped PLE table in as few calls as possible.
+///
+/// A decode token reads 16 random 72-byte rows of an 11.52 GiB mapping. Rows whose pages are not
+/// resident each take a hard page fault, one after another, on the thread the token waits on.
+/// `PrefetchVirtualMemory` issues the reads for all of them at once and returns when they are in
+/// memory; for pages already resident it is one cheap system call. Purely advisory: it never
+/// changes what is read, and the dequantizers that follow work the same whether or not it ran.
+///
+/// Returns the number of rows handed to the OS (0 where there is nothing to do, the platform has
+/// no such call, or the OS refused).
+pub unsafe fn ple_prefetch_rows(
+    ple_table: *const u8,
+    ple_row_bytes: usize,
+    indices: *const i64,
+    n_rows: usize,
+) -> usize {
+    if ple_table.is_null() || indices.is_null() || ple_row_bytes == 0 || n_rows == 0 {
+        return 0;
+    }
+    #[cfg(windows)]
+    {
+        let process = os::GetCurrentProcess();
+        let mut ranges = [os::MemRange { addr: core::ptr::null_mut(), bytes: 0 }; PREFETCH_CHUNK];
+        let mut handed = 0usize;
+        let mut at = 0usize;
+        while at < n_rows {
+            let mut m = 0usize;
+            while at < n_rows && m < PREFETCH_CHUNK {
+                let idx = *indices.add(at);
+                at += 1;
+                if idx < 0 {
+                    continue; // never a valid row: leave it to the caller's own checks
+                }
+                ranges[m] = os::MemRange {
+                    addr: ple_table.add((idx as usize) * ple_row_bytes) as *mut core::ffi::c_void,
+                    bytes: ple_row_bytes,
+                };
+                m += 1;
+            }
+            if m > 0 && os::PrefetchVirtualMemory(process, m, ranges.as_ptr(), 0) != 0 {
+                handed += m;
+            }
+        }
+        handed
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = PREFETCH_CHUNK;
+        0
+    }
+}
 
 /// Exact bit-for-bit n-gram hash computation matching `Qwen4::prepare_ple()` in `qwen4.cpp`.
 #[inline]

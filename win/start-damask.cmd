@@ -24,9 +24,10 @@ if defined P1 (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-qwen4.ps1" %ARGS%
 )
 
-if errorlevel 1 (
+set "RC=%errorlevel%"
+if not "%RC%"=="0" (
   echo.
   echo Press any key to close.
   pause >nul
 )
-exit /b 0
+exit /b %RC%

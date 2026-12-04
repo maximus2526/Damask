@@ -156,8 +156,25 @@ Workers::~Workers() {
 
 void Workers::run(int n, const std::function<void(int)>& fn) {
     if (n <= 0) return;
-    auto trampoline = [](int32_t i, void* ctx) { (*static_cast<const std::function<void(int)>*>(ctx))((int) i); };
-    mk12_pool_run(pool_, n, trampoline, const_cast<void*>(static_cast<const void*>(&fn)));
+    // A task that throws (a CUDA call's ck() in the launch that cpu_experts() runs as task 0) must not unwind through
+    // the Rust pool's frames, nor end the process from a worker thread: the first exception is kept, the tasks not
+    // yet started are skipped, and it is thrown again here, on the calling thread, once every task has returned.
+    struct Call {
+        const std::function<void(int)>* fn;
+        std::atomic<bool> failed{false};
+        std::exception_ptr error;
+    } call{&fn};
+    auto trampoline = [](int32_t i, void* ctx) {
+        Call* c = static_cast<Call*>(ctx);
+        if (c->failed.load(std::memory_order_relaxed)) return;
+        try {
+            (*c->fn)((int) i);
+        } catch (...) {
+            if (!c->failed.exchange(true, std::memory_order_acq_rel)) c->error = std::current_exception();
+        }
+    };
+    mk12_pool_run(pool_, n, trampoline, &call);
+    if (call.failed.load(std::memory_order_acquire)) std::rethrow_exception(call.error);
 }
 
 Aside::Aside() : aside_(mk12_aside_create()) {}

@@ -219,6 +219,7 @@ struct Stats {
     int64_t ahead_sent = 0, ahead_used = 0;   ///< experts uploaded ahead of their layer (vram_ahead()), and run so
     int64_t tmac_cpu_experts = 0;  ///< CPU experts computed through T-MAC bit-plane LUT kernels
     double cpu_ms = 0, route_wait_ms = 0;
+    double ple_ms = 0;             ///< hashing, paging in and dequantizing the PLE rows (Qwen4::prepare_ple())
 };
 
 /// The most likely token of n logits: the first of the largest.
@@ -422,6 +423,8 @@ public:
     void load_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n);
 
     const Stats& stats() const;
+    /// Bytes of the model files read through read_file() since the load: the experts read for the RAM pool and for uploads.
+    int64_t file_read_bytes() const { return file_read_bytes_.load(std::memory_order_relaxed); }
     /// Between requests, and once after the load: of the experts the card has, the pages of the half used most
     /// lately leave this process's working set (after the load only under Options::ram_experts_mib), and so do the
     /// CPU's experts' under Options::ram_experts_mib and cuBLAS's pages; the pinned memory only a long prompt needs
@@ -1484,6 +1487,7 @@ protected:
     std::vector<PoolSize> pool_sizes_;
     std::vector<uint8_t> pool_size_of_;   ///< per layer: its experts' place in pool_sizes_
     size_t pool_bytes_ = 0;               ///< of Options::ram_experts_mib, what the slots take; kept_ has the rest
+    mutable std::atomic<int64_t> file_read_bytes_{0};   ///< read_file()'s bytes, from any thread
     bool pool_uncached_ = false;          ///< a cgroup's limit is the tightest: read_file() goes past the file cache
     uint8_t* pool_at(size_t v) const;
     size_t pool_slot_of(int il, const uint8_t* p) const;

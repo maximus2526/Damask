@@ -27,14 +27,28 @@ if "%~1"=="" (
     exit /b 1
 )
 
-set MODEL=%~1
-set CTX=%~2
-if "%CTX%"=="" set CTX=32768
+set "MODEL=%~1"
+if not exist "%MODEL%" (
+    echo [ERROR] Model file not found: "%MODEL%"
+    exit /b 1
+)
 
-:: Shift off first two args; auto-wrap extra engine flags as --engine-arg=...
-set EXTRA=
+:: The context is optional: the second argument is taken as it only when it is a number, so
+:: "mk12-run.bat model.gguf --basinkv" keeps the default and passes --basinkv to the engine.
+set "CTX=32768"
+set "CTX_ARG=%~2"
 shift
-if not "%~1"=="" shift
+if defined CTX_ARG (
+    set "CTX_IS_NUM=1"
+    for /f "delims=0123456789" %%D in ("!CTX_ARG!") do set "CTX_IS_NUM="
+    if defined CTX_IS_NUM (
+        set "CTX=!CTX_ARG!"
+        shift
+    )
+)
+
+:: Auto-wrap the remaining engine flags as --engine-arg ...
+set "EXTRA="
 :loop_args
 if "%~1"=="" goto done_args
 set "ARG=%~1"
@@ -50,9 +64,10 @@ shift
 goto loop_args
 :done_args
 
-set ENGINE=%ROOT%bin\strata-poly.exe
+set "ENGINE=%ROOT%bin\strata-poly.exe"
 if not exist "%ENGINE%" (
-    echo [ERROR] %ENGINE% not found. Run mk12-build.bat first!
+    rem quoted: a ")" in the path would close this block
+    echo [ERROR] "%ENGINE%" not found. Run mk12-build.bat first.
     exit /b 1
 )
 for %%V in (v13.2 v13.1 v13.0) do (
@@ -63,10 +78,10 @@ for %%V in (v13.2 v13.1 v13.0) do (
 )
 :cuda_rt_ok
 
-set DATA_DIR=%ROOT%data
+set "DATA_DIR=%ROOT%data"
 if not exist "%DATA_DIR%" mkdir "%DATA_DIR%"
-set TOK_DIR=%DATA_DIR%\tokenizer
-set PROFILE=%DATA_DIR%\expert-profile.txt
+set "TOK_DIR=%DATA_DIR%\tokenizer"
+set "PROFILE=%DATA_DIR%\expert-profile.txt"
 
 :: Extract Qwen4 tiktoken tokenizer from GGUF shard 1 once (writes into %DATA_DIR%\tokenizer\)
 if not exist "%TOK_DIR%\tokenizer.json" (
@@ -77,7 +92,7 @@ if not exist "%TOK_DIR%\tokenizer.json" (
 
 :: Start OpenAI + Anthropic API server on http://127.0.0.1:8080/v1
 :: Generate run-config JSON for terminal\serve\server.py (--engine strata --config ...)
-set RUN_CFG=%DATA_DIR%\damask-run.json
+set "RUN_CFG=%DATA_DIR%\damask-run.json"
 python -c "import json,sys; exe,model,tok,prof,ctx,out=sys.argv[1:7]; raw=sys.argv[7:]; extra=[a[13:] if a.startswith('--engine-arg=') else a for a in raw if not a=='--engine-arg']; extra=['--draft-model' if x=='--dflash2' else x for x in extra]; args=['--model',model,'--max-context',str(ctx),'--expert-profile',prof,'--conversation-cache-mib','auto']+extra; cfg={'exe':exe,'tokenizer':tok,'model_name':'qwen4-35b-a3b','family':'qwen4','arch':'qwen4exp','backend':'cuda','drafting':'dflash2' if '--draft-model' in args else 'mtp','args':args}; open(out,'w',encoding='utf-8').write(json.dumps(cfg,indent=2))" "%ENGINE%" "%MODEL%" "%TOK_DIR%" "%PROFILE%" "%CTX%" "%RUN_CFG%" %EXTRA%
 if errorlevel 1 exit /b 1
 

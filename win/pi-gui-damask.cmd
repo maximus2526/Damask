@@ -4,7 +4,8 @@ title Pi GUI (Damask)
 rem Opens Pi GUI only. Start the Qwen4-35B-A3B model in console first with "Damask START".
 set "PIGUI=%LOCALAPPDATA%\Programs\@pi-guidesktop\pi-gui.exe"
 if not exist "%PIGUI%" (
-    echo [ERROR] Pi GUI not found at: %PIGUI%
+    rem quoted: a ")" in the path (a user folder like "John (Work)") would close this block
+    echo [ERROR] Pi GUI not found at: "%PIGUI%"
     pause
     exit /b 1
 )
