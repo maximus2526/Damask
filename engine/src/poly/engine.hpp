@@ -132,13 +132,6 @@ struct Options {
     float skip_weight = 0;        ///< in place of tail_skip: a routed expert outside VRAM whose router weight is under
                                   ///< this share of its token's experts' weight, for every token of the call, is left
                                   ///< out (--skip-weight); 0: tail_skip decides
-    std::string attn_requant;     ///< Inkling 2: its attention's six matrices quantized again to this type at load
-                                  ///< (q4_0, q5_0, q5_k, q6_k or iq4_nl; --attn-requant); empty: the file's types
-    bool loop_bf16 = false;       ///< Inkling 2: its loop controllers' matrices in BF16, not the file's F32 (--loop-bf16)
-    float loopcd_hidden = 0.f;    ///< Inkling 2: optional LoopCD-Hidden extrapolation weight at loop exit, 0..1 (0 = off)
-    int prompt_int8 = -1;         ///< Inkling 2: its prompt products on the int8 tensor cores, as on Ampere, on Turing and
-                                  ///< AMD's RDNA3 / RDNA4 (gemm_iq_i8_turing()); -1: the default (Turing off, AMD on);
-                                  ///< 1: --prompt-int8; 0: --no-prompt-int8, the halves and BLAS
     float cache_bias = 0;         ///< a token's few-at-a-time routing adds this to the score of each expert in VRAM
                                   ///< before it picks its experts; their weights stay the router's own
                                   ///< (--cache-bias, qwen35moe and inkling2_loop, route_cached()); 0: the router's own

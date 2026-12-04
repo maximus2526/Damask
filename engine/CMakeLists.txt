@@ -112,7 +112,6 @@ add_library(strata_quant STATIC
   src/quant/act_ref.cpp
   src/quant/dot_generic.cpp
   src/quant/dequant.cpp
-  src/quant/sk_codecs.cpp
   src/quant/tmac.cpp
   src/quant/x86/dot_avx2.cpp
   src/quant/x86/act_avx2.cpp

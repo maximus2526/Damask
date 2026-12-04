@@ -247,7 +247,7 @@ pub unsafe fn dot_q4_k_q8_k_x4(
     row_bytes: usize,
     vy: *const u8,
 ) {
-    let nb = (n as usize) / QK_K;
+    let nb = (n.max(0) as usize) / QK_K;
     let rows = [
         w_base as *const BlockQ4K,
         w_base.add(row_bytes) as *const BlockQ4K,
@@ -343,7 +343,7 @@ pub unsafe fn dot_q5_k_q8_k_x4(
     row_bytes: usize,
     vy: *const u8,
 ) {
-    let nb = (n as usize) / QK_K;
+    let nb = (n.max(0) as usize) / QK_K;
     let rows = [
         w_base as *const BlockQ5K,
         w_base.add(row_bytes) as *const BlockQ5K,
@@ -473,7 +473,7 @@ pub unsafe fn dot_q6_k_q8_k_x4(
     row_bytes: usize,
     vy: *const u8,
 ) {
-    let nb = (n as usize) / QK_K;
+    let nb = (n.max(0) as usize) / QK_K;
     let rows = [
         w_base as *const BlockQ6K,
         w_base.add(row_bytes) as *const BlockQ6K,
@@ -585,7 +585,7 @@ pub unsafe fn dot_iq4_xs_q8_k_x4(
     row_bytes: usize,
     vy: *const u8,
 ) {
-    let nb = (n as usize) / QK_K;
+    let nb = (n.max(0) as usize) / QK_K;
     let rows = [
         w_base as *const BlockIQ4XS,
         w_base.add(row_bytes) as *const BlockIQ4XS,
@@ -681,7 +681,7 @@ pub unsafe fn dot_iq4_nl_q8_0_x4(
     row_bytes: usize,
     vy: *const u8,
 ) {
-    let nb = (n as usize) / QK4_NL;
+    let nb = (n.max(0) as usize) / QK4_NL;
     let rows = [
         w_base as *const BlockIQ4NL,
         w_base.add(row_bytes) as *const BlockIQ4NL,
@@ -772,7 +772,7 @@ pub unsafe fn dot_q8_0_q8_0_x4(
     row_bytes: usize,
     vy: *const u8,
 ) {
-    let nb = (n as usize) / QK8_0;
+    let nb = (n.max(0) as usize) / QK8_0;
     let rows = [
         w_base as *const BlockQ8_0,
         w_base.add(row_bytes) as *const BlockQ8_0,

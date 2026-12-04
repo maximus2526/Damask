@@ -93,11 +93,11 @@ pub unsafe fn route_top_k_avx2(
     w: *mut f32,
     probs: *mut f32,
 ) {
-    let ne = n_expert as usize;
-    let nu = n_used as usize;
-    if ne == 0 || nu == 0 {
+    if n_expert <= 0 || n_used <= 0 {
         return;
     }
+    let ne = n_expert as usize;
+    let nu = (n_used as usize).min(ne);
 
     // 1. Vectorized max over logits
     let neg_inf = _mm256_set1_ps(f32::NEG_INFINITY);

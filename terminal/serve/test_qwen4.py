@@ -628,7 +628,10 @@ class Issue415PromptCacheIsolation(unittest.TestCase):
         frontend.use_family(None)
 
     def test_switch_model_never_reuses_previous_models_prompt_cache(self):
-        from serve.test_models import Stopped, install
+        try:
+            from serve.test_models import Stopped, install
+        except ModuleNotFoundError:
+            self.skipTest("multi-model serve.test_models stripped in single-model PStrata MK")
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             cfg_a = install(root, "alpha", "qwen4exp", "alpha.gguf")

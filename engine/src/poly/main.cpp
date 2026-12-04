@@ -1,4 +1,4 @@
-// src/poly/main.cpp - strata-poly: GLM 5.3 Flash from its GGUF.
+// src/poly/main.cpp - PStrata MK (strata-poly): Qwen4-35B-A3B exclusive CUDA sm_120 + Zen 3 engine.
 //
 //   strata-poly --model M.gguf --tokens 1,2,3 [--max-new N]   one prompt; prints the generated ids
 //   strata-poly --model M.gguf --serve                        the line protocol serve/server.py speaks
@@ -2267,17 +2267,17 @@ void usage() {
 #endif
     std::fprintf(stderr,
                  "usage: strata-poly --model FILE.gguf (--serve | --tokens ID,ID,... [--max-new N])\n"
-                 "  --max-context N        tokens the attention caches hold (default 8192)\n"
-                 "  --threads N            CPU threads for the experts that are not in VRAM (default: 70%% of the usable\n"
-                 "                         CPUs; all of them in a container with a CPU quota)\n"
+                 "  --max-context N        tokens the attention caches hold (PStrata MK default 32768)\n"
+                 "  --threads N            CPU threads for the experts that are not in VRAM (PStrata MK default: 12\n"
+                 "                         physical Zen 3 CCD-pinned cores via mk12-core)\n"
                  "  --vram-reserve-mib N   VRAM left free beside the expert cache, 256 at least (default: a\n"
                  "                         thirty-second of the card, 256 to 768, or a sixteenth, 512 to 1024,\n"
                  "                         when the PC's free RAM is within 4 GiB of the model's files, and then\n"
                  "                         kept whole; else half of it after the first request)\n"
-                 "  --vram-pool            claim the card's VRAM once at load (what is free but for the reserve above,\n"
-                 "                         which is then the margin left outside), keep it for the whole run and move\n"
-                 "                         it between the expert cache and the attention caches as the context grows\n"
-                 "                         and shrinks, in 2 MiB pieces; nothing is given back to the card (needs VMM)\n"
+                 "  --vram-pool            claim the card's VRAM once at load (PStrata MK default: ON; what is free\n"
+                 "                         but for the reserve above), keep it for the whole run and move it between\n"
+                 "                         the expert cache and the attention caches as the context grows and shrinks,\n"
+                 "                         in 2 MiB pieces; nothing is given back to the card (needs VMM)\n"
                  "  --layer-split S        the model's layers across the CUDA devices this process sees, in their\n"
                  "                         order: S is auto (by each card's free VRAM) or the first layer of each\n"
                  "                         later card, as 20 or 20,30 (default: the first card alone)\n"
@@ -2318,16 +2318,9 @@ void usage() {
                  "  --basinkv-alpha F      BasinKV Quest shrunk-box radius weight in [0, 1] (default -1 = auto:\n"
                  "                         0.25 for head_dim >= 256, 1.0 below)\n"
                  "  --basinkv-beta F       BasinKV SphereIndex subspace radius weight >= 0 (default 0.10)\n"
-                 "  --kv fmt               the K and V attention caches' format, opt-in: fp16 (default,\n"
-                 "                         unchanged); q8_0 (ggml Q8_0 blocks: half the KV VRAM, slightly\n"
-                 "                         different answers; qwen35moe's, kolibri1's, Flint's and Inkling 2's,\n"
-                 "                         which takes it on CUDA and HIP, not Metal); q4_0 (ggml Q4_0\n"
-                 "                         blocks: 4-bit KV cache, 47%% smaller Host/PCIe footprint with --kv-resident);\n"
-                 "                         int8 / int8k (Gemma 4's:\n"
-                 "                         the same Q8_0 rule with the codes and their deltas in two arrays, so a\n"
-                 "                         reader takes four codes to a load; int8k keeps the keys' side\n"
-                 "                         quantized and the values' in fp16); fp8 (Inkling 2's: the caches in\n"
-                 "                         8 bits, about 0.7 GB less VRAM at a 32K context)\n"
+                 "  --kv fmt               the K and V attention caches' format: q8_0 (PStrata MK default, half the\n"
+                 "                         KV VRAM; auto-switches to fp16 when --basinkv is enabled); fp16 (exact);\n"
+                 "                         q4_0 (4-bit KV cache, 47%% smaller Host/PCIe footprint with --kv-resident)\n"
 #if defined(STRATA_GPU_METAL)
                  "                         Metal default: q8_0 for a compatible Qwen35MoE geometry, else fp16\n"
 #endif
@@ -2351,8 +2344,8 @@ void usage() {
                  "  --stage-ahead N        from N tokens, a batch copies those experts before it routes (default 1024,\n"
                  "                         0 = never)\n"
                  "  --stage-ring 0|1       a batch's staged experts go through the staging buffer's two halves in turn,\n"
-                 "                         each round copied while the one before it is multiplied (default 0; also\n"
-                 "                         STRATA_POLY_STAGE_RING=1); no more VRAM, needs --stage-ahead\n"
+                 "                         each round copied while the one before it is multiplied (PStrata MK default 1;\n"
+                 "                         also STRATA_POLY_STAGE_RING=1); no more VRAM, needs --stage-ahead\n"
                  "  --stage-read-mib N     a prompt read of several batches grows the staging buffer to N MiB (at\n"
                  "                         most a layer's experts) with VRAM the expert cache lends it until the\n"
                  "                         answer starts (default 2048 with the 128 MiB --stage-mib default; 0 = never)\n"
@@ -2398,30 +2391,13 @@ void usage() {
                  "                         and --eos-ids also take @FILE: the list in that file)\n"
                  "  --tail-skip N          an expert outside VRAM that every token of a window ranks at place N+1\n"
                  "                         or later among its experts is left out: faster, and the answers move a\n"
-                 "                         little (default 0 = none is; setup gives Qwen3.6 6)\n"
-                 "  --defer-rank N         opt-in Expert Deferral: a CPU-missed expert whose min rank in a decode /\n"
-                 "                         verify call is >= N is computed asynchronously while the card runs the\n"
-                 "                         next layer and merged there (-1 = off, byte-identical; 0 = defer all\n"
-                 "                         CPU misses; last MoE layer never defers; STRATA_DEFER_RANK=N overrides)\n"
+                 "                         little (PStrata MK default 4; pass 0 for bit-exact)\n"
+                 "  --defer-rank N         Expert Deferral: a CPU-missed expert whose min rank in a decode / verify\n"
+                 "                         call is >= N is computed asynchronously while the card runs the next layer\n"
+                 "                         and merged there (PStrata MK default 4; -1 or off = byte-identical; 0 =\n"
+                 "                         defer all CPU misses; STRATA_DEFER_RANK=N overrides)\n"
                  "  --route-top N          a token's experts from place N+1 on are left out, in VRAM or not, where\n"
                  "                         the host routes (default 0 = none is)\n"
-                 "  --attn-requant TYPE    Inkling 2: its attention's matrices quantized again to TYPE (q5_k, q6_k,\n"
-                 "                         q5_0, q4_0 or iq4_nl) at load: fewer bytes a token, and the answers move\n"
-                 "                         a little (default: the file's types; setup gives an 8 GB card q5_k); off\n"
-                 "                         or none says the default (the last --attn-requant counts)\n"
-                 "  --loop-bf16            Inkling 2: its loop controllers' matrices in BF16, not F32;\n"
-                 "                         --no-loop-bf16 says the default (F32; the last one counts)\n"
-                 "  --loopcd-hidden F      Inkling 2: optional LoopCD-Hidden extrapolation weight at loop exit (0 to 1,\n"
-                 "                         default 0 = off; STRATA_INK_LOOPCD_HIDDEN=F overrides it)\n"
-                 "  --prompt-int8          Inkling 2 on an RTX 20 (Turing): its prompt products on the int8 tensor\n"
-                 "                         cores as on RTX 30 and newer, not as halves and cuBLAS (the default on\n"
-                 "                         Turing): faster prompts, and the answers move more, activations int8 a\n"
-                 "                         32 values; --no-prompt-int8 says the default (on an AMD RDNA3 / RDNA4\n"
-                 "                         card the int8 kernel is the default and --no-prompt-int8 turns it off);\n"
-                 "                         STRATA_PF_I8MMA=0 turns the int8 kernel off on every card; on\n"
-                 "                         Turing with it, a prompt batch's experts in VRAM go in one launch a class\n"
-                 "                         of rows, the same numbers in fewer launches\n"
-                 "                         (STRATA_POLY_EXPERT_TILES=0: a launch a run of slots again)\n"
                  "  --skip-weight F        in place of --tail-skip: an expert outside VRAM that every token of a\n"
                  "                         window weighs under F of its experts' weight is left out (default 0 = off)\n"
                  "  --cache-bias F         qwen35moe and Inkling 2: a token's router scores (Inkling 2: its gate\n"
@@ -2582,26 +2558,6 @@ int main(int argc, char** argv) {
             o.defer_rank = (v == "off" || v == "none") ? -1 : std::atoi(v.c_str());
         }
         else if (a == "--route-top") o.route_top = std::atoi(val());
-        else if (a == "--attn-requant") {
-            // off / none: the file's types, so a flag appended to a run config can undo setup's q5_k
-            std::string t = val(), low = t;
-            for (char& c : low) c = (char) std::tolower((unsigned char) c);
-            o.attn_requant = (low == "off" || low == "none") ? std::string() : t;
-        }
-        else if (a == "--loop-bf16") o.loop_bf16 = true;
-        else if (a == "--no-loop-bf16") o.loop_bf16 = false;
-        else if (a == "--loopcd-hidden") {
-            const char* raw = val();
-            char* end = nullptr;
-            const float x = std::strtof(raw, &end);
-            if (end == raw || *end != '\0' || !std::isfinite(x) || x < 0.f || x > 1.f) {
-                std::fprintf(stderr, "strata-poly: --loopcd-hidden %s: expected a number from 0 to 1\n", raw);
-                std::exit(2);
-            }
-            o.loopcd_hidden = x;
-        }
-        else if (a == "--prompt-int8") o.prompt_int8 = 1;
-        else if (a == "--no-prompt-int8") o.prompt_int8 = 0;
         else if (a == "--skip-weight") o.skip_weight = (float) std::atof(val());
         else if (a == "--cache-bias") o.cache_bias = (float) std::atof(val());
         else if (a == "--layer-split") o.layer_split = val();

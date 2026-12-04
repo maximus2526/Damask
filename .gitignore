@@ -136,5 +136,9 @@ data/
 engine/build/
 engine/build_*/
 engine/rust/mk12-core/target/
+target/
 *.pdb
 *.ilk
+*.gguf
+*.safetensors
+*.aria2

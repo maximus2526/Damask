@@ -10,7 +10,6 @@
 #include "expert_card.hpp"
 #include "mmq.hpp"
 #include "runtime.hpp"
-#include "split_plan.hpp"
 #include "strata/poly/cold_budget.hpp"
 #include "strata/poly/cpu_topology.hpp"
 #include "strata/poly/kernels.hpp"
@@ -693,116 +692,6 @@ double card_gbs(int d) {
     }
     return 2.0 * khz * 1e3 * (bits / 8.0) / 1e9;   // double data rate
 #endif
-}
-
-// The first layer of each card's share of n_layer layers, for Options::layer_split on `cards` cards; empty: no
-// split.  "auto" shares the layers' bytes out by each card's free VRAM, less what every card's engine takes beside
-// its layers and, on the last card, the output and the draft block.  Then every card caches about the same share
-// of its layers' experts, which is where a byte of VRAM on one is worth as much as on another.  No card starts
-// inside [keep_lo, keep_hi) but at keep_lo: those layers run on one card (Inkling 2's loop); "auto" takes the
-// nearer of keep_lo and keep_hi by the layers' bytes.  With such a range run `loop_runs` times a token on two cards
-// of different speeds, "auto" may take another start and swap the cards (*swap: the second device takes the first
-// layers) where split_plan.hpp estimates that clearly faster: the loop on the faster card.
-std::vector<int> layer_starts(const std::string& split, const Shards& file, int n_layer, int cards, int keep_lo = 0,
-                              int keep_hi = 0, int loop_runs = 1, bool* swap = nullptr) {
-    if (split.empty() || cards < 2) return {};
-    const auto inside = [&](int il) { return il > keep_lo && il < keep_hi; };
-    std::vector<int> starts{0};
-    if (split != "auto") {
-        for (size_t at = 0; at < split.size();) {
-            const size_t comma = std::min(split.find(',', at), split.size());
-            const std::string s = split.substr(at, comma - at);
-            char* end = nullptr;
-            const long v = std::strtol(s.c_str(), &end, 10);
-            // the last card keeps two layers at least: Gemma 4's draft model reads the last two layers' caches
-            if (s.empty() || *end || v <= starts.back() || v > n_layer - 2)
-                throw std::runtime_error("--layer-split " + split + ": the first layer of each later card, rising, "
-                                         "between 1 and " + std::to_string(n_layer - 2) + " (\"auto\" shares them "
-                                         "out by each card's free VRAM)");
-            if (inside((int) v))
-                throw std::runtime_error("--layer-split " + split + ": layers " + std::to_string(keep_lo) + " to " +
-                                         std::to_string(keep_hi - 1) + " run on one card, so a card starts at layer " +
-                                         std::to_string(keep_lo) + " or " + std::to_string(keep_hi) +
-                                         ", or outside them");
-            starts.push_back((int) v);
-            at = comma + 1;
-        }
-        if ((int) starts.size() > cards)
-            throw std::runtime_error("--layer-split " + split + " is for " + std::to_string(starts.size()) +
-                                     " cards; this process sees " + std::to_string(cards));
-        return starts;
-    }
-    if (n_layer < 2 * cards) throw std::runtime_error("the model has too few layers to split them on " + std::to_string(cards) + " cards");
-    std::vector<double> before((size_t) n_layer + 1, 0.0);   // the bytes of the layers before each one
-    std::vector<SplitLayer> layers((size_t) n_layer);         // split_plan.hpp's
-    double head = 0;
-    file.each([&](const TensorInfo& t) {
-        int il = -1;
-        if (std::sscanf(t.name.c_str(), "blk.%d.", &il) == 1 && il >= 0 && il < n_layer) {
-            before[(size_t) il + 1] += (double) file.payload(t);
-            (t.name.find("_exps.") != std::string::npos ? layers[(size_t) il].experts : layers[(size_t) il].dense) +=
-                (double) file.payload(t);
-        }
-        else if (il >= n_layer || t.name == "output.weight")   // the draft block, the output
-            head += (double) file.payload(t);
-    });
-    if (!file.find("output.weight") && file.find("token_embd.weight"))   // the output is the token table
-        head += (double) file.payload(*file.find("token_embd.weight"));
-    for (int il = 0; il < n_layer; ++il) before[(size_t) il + 1] += before[(size_t) il];
-    constexpr double kBeside = 1.5 * double(1ull << 30);   // scratch, the staging buffer and the reserve, about
-    std::vector<double> room((size_t) cards);
-    SplitCard two[2];
-    double all_room = 0;
-    const std::vector<int>& dev_ids = device_ids();
-    int devices = (int) dev_ids.size();
-    if (dev_ids.empty()) ck(cudaGetDeviceCount(&devices), "cudaGetDeviceCount");
-    for (int d = 0; d < cards; ++d) {   // (STRATA_POLY_CARDS: parts on the devices there are, in turn)
-        size_t free_b = 0, total_b = 0;
-        ck(cudaSetDevice(device_at(d, devices)), "cudaSetDevice");
-        ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-        room[(size_t) d] = std::max((double) free_b - kBeside - (d == cards - 1 ? head : 0.0), double(1ull << 28));
-        all_room += room[(size_t) d];
-        if (d < 2) two[d] = SplitCard{std::max((double) free_b - kBeside, 0.0), card_gbs(d)};
-    }
-    double share = 0;
-    for (int d = 1; d < cards; ++d) {
-        share += room[(size_t) d - 1] / all_room;
-        int il = starts.back() + 1;   // card d starts where the layers before it pass the cards before it's share
-        const int most = n_layer - 2 * (cards - d);
-        while (il < most && before[(size_t) il] < share * before[(size_t) n_layer]) ++il;
-        if (inside(il)) {
-            const double want = share * before[(size_t) n_layer];
-            const bool lo_ok = keep_lo > starts.back(), hi_ok = keep_hi <= most;
-            if (!lo_ok && !hi_ok)
-                throw std::runtime_error("layers " + std::to_string(keep_lo) + " to " + std::to_string(keep_hi - 1) +
-                                         " run on one card: there is no place for card " + std::to_string(d) +
-                                         " to start");
-            il = !hi_ok || (lo_ok && want - before[(size_t) keep_lo] <= before[(size_t) keep_hi] - want) ? keep_lo
-                                                                                                          : keep_hi;
-        }
-        starts.push_back(il);
-    }
-    if (swap && cards == 2 && keep_hi > keep_lo && loop_runs > 1) {   // Inkling 2's loop on the faster card
-        for (int il = keep_lo; il < keep_hi; ++il) layers[(size_t) il].runs = loop_runs;
-        const std::string arch = file.get("general.architecture") ? file.get("general.architecture")->s : "";
-        const MetaValue* used = file.get(arch + ".expert_used_count");
-        const MetaValue* all = file.get(arch + ".expert_count");
-        const double reads = used && all && all->u > 0 ? double(used->u) / double(all->u) : 1.0 / 16;
-        const SplitPlan plan = loop_split(layers, head, two, keep_lo, keep_hi, starts[1], reads);
-        if (plan.cut != starts[1] || plan.swap) {
-            const bool first = plan.cut >= keep_hi;   // the first part has the loop
-            std::fprintf(stderr,
-                         "strata-poly: layer split auto: the loop (layers %d to %d, %d runs a token) on the faster "
-                         "card, device %d (%.0f GB/s, the other %.0f): the second part from layer %d%s, %.1f ms a "
-                         "token estimated where %d in the devices' order is %.1f\n",
-                         keep_lo, keep_hi - 1, loop_runs, first != plan.swap ? 0 : 1, two[first != plan.swap ? 0 : 1].gbs,
-                         two[first != plan.swap ? 1 : 0].gbs, plan.cut, plan.swap ? ", the devices swapped" : "",
-                         plan.ms, starts[1], split_ms(layers, head, two, starts[1], false, reads));
-        }
-        starts[1] = plan.cut;
-        *swap = plan.swap;
-    }
-    return starts;
 }
 
 // The reserve when none is asked for: a thirty-second of the card, 256 to 768 MiB.  When the machine's RAM is

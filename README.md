@@ -28,7 +28,9 @@ PStrata MK
 │   ├── serve/                # HTTP-сервер OpenAI + Anthropic API та Monitor
 │   └── tools/                # Автоматичне витягування Qwen4 tiktoken-токенізатора з GGUF
 ├── mk12-build.bat            # Повна збірка Rust/ASM + CUDA 13 sm_120 в bin\strata-poly.exe
-└── mk12-run.bat              # Запуск Qwen4-35B-A3B із готовим API на 127.0.0.1:8080/v1
+├── mk12-run.bat              # Запуск Qwen4-35B-A3B із готовим API на 127.0.0.1:8080/v1
+├── run-tests.bat             # Автоматичний прогін Rust/ASM + Python/ABI/реліз-тестів
+└── CHANGELOG.md              # Історія змін релізів PStrata MK
 ```
 
 ### Ключові оптимізації
@@ -55,11 +57,12 @@ PStrata MK
   python -m pip install --user cmake ninja
   ```
 
-### Команда збірки
+### Команда збірки та тестів
 ```cmd
 mk12-build.bat
+run-tests.bat
 ```
-Скрипт автоматично проганяє Rust/ASM parity-тести (`cargo test --release`), збирає `mk12_core.lib` під `znver3` і компілює `bin\strata-poly.exe` під CUDA 13 `sm_120`.
+`mk12-build.bat` автоматично проганяє Rust/ASM parity-тести (`cargo test --release`), збирає `mk12_core.lib` під `znver3` і компілює `bin\strata-poly.exe` під CUDA 13 `sm_120`. `run-tests.bat` проганяє весь пакет інтеграційних тестів (`mk12-core`, сервер/токенізатор, ABI-синхронізацію Rust↔C, валідацію лаунчерів і аудит бінарника `sm_120`).
 
 ---
 

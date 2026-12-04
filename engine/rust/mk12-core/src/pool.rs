@@ -371,10 +371,13 @@ impl Mk12Aside {
                 win_affinity::configure_zen3_logical(1);
                 let mut seen: u32 = 0;
                 let mut idle: u32 = 0;
-                while !s.quit.load(Ordering::Relaxed) {
+                while !s.quit.load(Ordering::Acquire) {
                     let now = s.posted.0.load(Ordering::Acquire);
                     if now != seen {
                         seen = now;
+                        if s.quit.load(Ordering::Acquire) {
+                            break;
+                        }
                         let fptr = s.cb.load(Ordering::Relaxed);
                         let cptr = s.ctx.load(Ordering::Relaxed);
                         if !fptr.is_null() {
@@ -432,6 +435,8 @@ impl Mk12Aside {
 impl Drop for Mk12Aside {
     fn drop(&mut self) {
         self.finish();
+        self.shared.cb.store(ptr::null_mut(), Ordering::Relaxed);
+        self.shared.ctx.store(ptr::null_mut(), Ordering::Relaxed);
         self.shared.quit.store(true, Ordering::SeqCst);
         let gen = self.shared.posted.0.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         {
