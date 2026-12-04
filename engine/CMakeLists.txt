@@ -255,4 +255,14 @@ if(STRATA_BUILD_TESTS)
     target_compile_definitions(mk12_cpu_experts_test PRIVATE _CRT_SECURE_NO_WARNINGS)
   endif()
   add_test(NAME mk12_cpu_experts_test COMMAND mk12_cpu_experts_test)
+
+  # CPU only: the four-row dot kernels against the scalar reference, every quant format
+  add_executable(cpu_x4_test src/poly/cpu_x4_test.cpp src/poly/cpu_experts.cpp)
+  target_include_directories(cpu_x4_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src/poly)
+  target_link_libraries(cpu_x4_test PRIVATE strata_quant mk12_core Threads::Threads)
+  if(MSVC)
+    target_compile_definitions(cpu_x4_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  add_test(NAME cpu_x4_test COMMAND cpu_x4_test)
 endif()

@@ -1,113 +1,143 @@
 # PStrata MK
 
-Локальний високошвидкісний рушій інференсу **виключно для Qwen4-35B-A3B (4-bit: `UD-Q4_K_XL` та `UD-IQ4_XS`)**, заточений під конкретну робочу станцію Windows x64:
+A local high-speed inference engine **exclusively for Qwen4-35B-A3B (4-bit: `UD-Q4_K_XL` and `UD-IQ4_XS`)**, tuned for one specific Windows x64 workstation:
 
-| Компонент | Цільова конфігурація |
+| Component | Target configuration |
 | --- | --- |
 | **GPU** | NVIDIA GeForce RTX 5070 12 GB VRAM (Blackwell `sm_120` / `sm_120a`, PCIe 3.0 x16) |
-| **CPU** | AMD Ryzen 9 5900X (12 фізичних ядер / 2×6-core Zen 3 CCD, AVX2 + FMA3 + F16C + BMI2, 64 MB L3) |
-| **RAM** | 32 GB (оптимізовано під спільну роботу 11.52 GiB mmap PLE-таблиці та CPU-експертів) |
-| **API** | OpenAI (`/v1/chat/completions`, `/v1/responses`) та Anthropic (`/v1/messages`) на `127.0.0.1:8080` |
+| **CPU** | AMD Ryzen 9 5900X (12 physical cores / 2×6-core Zen 3 CCD, AVX2 + FMA3 + F16C + BMI2, 64 MB L3) |
+| **RAM** | 32 GB (tuned so the 11.52 GiB mmap PLE table and the CPU experts fit side by side) |
+| **API** | OpenAI (`/v1/chat/completions`, `/v1/responses`) and Anthropic (`/v1/messages`) on `127.0.0.1:8080` |
 
-> **Основа проєкту:** PStrata MK створено на базі відкритого проєкту [**PolyStrata**](https://github.com/simplexai-labs/PolyStrata) (і рушія [Strata](https://github.com/Niko1221/Strata)). Підтримку сторонніх моделей, бекендів і старих архітектур повністю видалено на користь максимальної швидкості та мінімального споживання VRAM на RTX 5070 12 GB.
+> **Project origin:** PStrata MK is built on the open-source project [**PolyStrata**](https://github.com/simplexai-labs/PolyStrata) (and the [Strata](https://github.com/Niko1221/Strata) engine). Support for other models, backends and older architectures has been removed entirely in favour of maximum speed and minimum VRAM use on the RTX 5070 12 GB.
 
 ---
 
-## Архітектура
+## Architecture
 
 ```text
 PStrata MK
 ├── engine/
-│   ├── rust/mk12-core/       # Статична Rust-бібліотека (-C target-cpu=znver3, LTO fat)
-│   │   ├── src/pool.rs       # Lock-free 12-ядерний CCD-прив'язаний пул + pinned Mk12Aside
-│   │   ├── src/quant_asm.rs  # Zen 3 AVX2/FMA3/F16C + inline x86-64 ASM 4-row ядра + SIMD SwiGLU
-│   │   ├── src/route_simd.rs # AVX2/FMA3 MoE-роутер (256->8), 248K argmax і SIMD Top-K семплер
-│   │   └── src/ple.rs        # High-MLP prefetcht0 + AVX2/F16C деквантизація PLE n-gram таблиці
-│   └── src/                  # Мінімальний CUDA sm_120/sm_120a рушій Qwen4 (GDN + QSA + BasinKV + DFlash2)
+│   ├── rust/mk12-core/       # Static Rust library (-C target-cpu=znver3, LTO fat)
+│   │   ├── src/pool.rs       # Lock-free 12-core CCD-pinned pool + pinned Mk12Aside
+│   │   ├── src/quant_asm.rs  # Zen 3 AVX2/FMA3/F16C + inline x86-64 ASM 4-row kernels + SIMD SwiGLU
+│   │   ├── src/route_simd.rs # AVX2/FMA3 MoE router (256->8), 248K argmax and SIMD Top-K sampler
+│   │   └── src/ple.rs        # One-call OS page-in (PrefetchVirtualMemory) + AVX2/F16C dequantization of the PLE n-gram table
+│   └── src/                  # Minimal CUDA sm_120/sm_120a Qwen4 engine (GDN + QSA + BasinKV + DFlash2)
 ├── terminal/
-│   ├── serve/                # HTTP-сервер OpenAI + Anthropic API та Monitor
-│   └── tools/                # Автоматичне витягування Qwen4 tiktoken-токенізатора з GGUF
-├── mk12-build.bat            # Повна збірка Rust/ASM + CUDA 13 sm_120 в bin\strata-poly.exe
-├── mk12-run.bat              # Запуск Qwen4-35B-A3B із готовим API на 127.0.0.1:8080/v1
-├── run-tests.bat             # Автоматичний прогін Rust/ASM + Python/ABI/реліз-тестів
-└── CHANGELOG.md              # Історія змін релізів PStrata MK
+│   ├── serve/                # OpenAI + Anthropic API HTTP server and Monitor
+│   └── tools/                # Automatic extraction of the Qwen4 tiktoken tokenizer from the GGUF
+├── mk12-build.bat            # Full Rust/ASM + CUDA 13 sm_120 build into bin\strata-poly.exe
+├── mk12-run.bat              # Starts Qwen4-35B-A3B with a ready API on 127.0.0.1:8080/v1
+├── run-tests.bat             # Runs the Rust/ASM + Python/ABI/release tests
+└── CHANGELOG.md              # PStrata MK release history
 ```
 
-### Ключові оптимізації
-- **Тільки Blackwell `sm_120` / `sm_120a`:** жодного `sm_75/80/86/89`, HIP, Metal, SYCL чи 50 зайвих CUDA-модулів — менший бінарник і сотні МБ додаткової VRAM під кеш гарячих MoE-експертів.
+### Key optimizations
+- **Blackwell `sm_120` / `sm_120a` only:** no `sm_75/80/86/89`, HIP, Metal, SYCL or the 50 extra CUDA modules — a smaller binary and hundreds of MB of extra VRAM for the hot MoE expert cache.
 - **Rust + inline x86-64 ASM (`mk12-core`):**
-  - Прив'язка 12 потоків до 12 фізичних ядер Ryzen 9 5900X (без SMT-конкуренції й міграції між CCD), пріоритет `ABOVE_NORMAL`, адаптивний Zen 3 `pause`-спін (~6 мкс на батч зі 128 задач), плюс виділений lock-free потік `Mk12Aside` (~0.5–0.9 мкс handoff) під `--defer-rank 4`.
-  - Усі 6 чотирирядкових (`x4`) ядер під 4-біт кванти (`Q8_0` inline ASM, `Q4_K`, `Q5_K`, `Q6_K`, `IQ4_XS`, `IQ4_NL` 2× unrolled) із 0-ULP біт-в-біт паритетом.
-  - Векторизований AVX2/FMA3 SwiGLU (`mk12_swiglu_clamp_f32`), 16-way `prefetcht0` PLE-деквантизація, SIMD MoE-роутер (`mk12_route_top_k_avx2`, ~11.5 мкс за всі 40 шарів), 248K-vocab `argmax` (~18 мкс) та 32-wide SIMD filter-scan Top-K (~12.6 мкс) із нульовими heap-алокаціями на крок у `cpu_experts` і семплері.
-- **Зашиті дефолти під 12 GB VRAM / 32 GB RAM / PCIe 3.0 x16:**
-  - `--threads 12`, `--vram-pool`, `--kv q8_0` (автоматично перемикається на FP16 при `--basinkv`), `--stage-ring 1`, `--tail-skip 4`, `--defer-rank 4`, `--max-context 32768`, `--lock-experts` вимкнено.
-  - Для біт-точного режиму достатньо передати `--tail-skip 0 --defer-rank off`.
+  - 12 threads pinned to the 12 physical cores of the Ryzen 9 5900X (no SMT contention and no migration between CCDs), `ABOVE_NORMAL` priority, an adaptive Zen 3 `pause` spin (~6 µs per batch of 128 tasks), plus a dedicated lock-free `Mk12Aside` thread (~0.5–0.9 µs handoff) for `--defer-rank 4`.
+  - All 6 four-row (`x4`) kernels for 4-bit quants (`Q8_0` inline ASM, `Q4_K`, `Q5_K`, `Q6_K`, `IQ4_XS`, `IQ4_NL` 2× unrolled) with 0-ULP bit-for-bit parity.
+  - Vectorized AVX2/FMA3 SwiGLU (`mk12_swiglu_clamp_f32`), 16-way `prefetcht0` PLE dequantization, a SIMD MoE router (`mk12_route_top_k_avx2`, ~11.5 µs for all 40 layers), a 248K-vocab `argmax` (~18 µs) and a 32-wide SIMD filter-scan Top-K (~12.6 µs), with zero heap allocations per step in `cpu_experts` and the sampler.
+- **Built-in defaults for 12 GB VRAM / 32 GB RAM / PCIe 3.0 x16:**
+  - `--threads 12`, `--vram-pool`, `--kv q8_0` (switches to FP16 automatically with `--basinkv`), `--stage-ring 1`, `--tail-skip 4`, `--defer-rank 4`, `--max-context 32768`, `--lock-experts` off.
+  - For bit-exact mode, pass `--tail-skip 0 --defer-rank off`.
 
 ---
 
-## Збірка з вихідного коду
+## Measured performance
 
-### Вимоги
+Measured on 2026-12-05 on the target machine (RTX 5070 12 GB, Ryzen 9 5900X, 32 GB RAM, Windows 11) with `Qwen4-35B-A3B-UD-IQ4_XS`, started through `win\start-qwen4.ps1 -Choice <preset>`. Requests went to `/v1/chat/completions` with streaming; speed is generated tokens per second after the first token. Prompts were short Python coding tasks with thinking on. "Warm" is three 800-token runs after two warm-up requests; "cold" is the very first request after loading. Generation is greedy unless marked "sampled" (`temperature 1.0`, `top_p 0.95`, `top_k 20`).
+
+| Preset | Context | Load time | Cold, first request | Warm, greedy | Warm, sampled | VRAM in use | Expert cache hit |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `iq4-32k` (built-in MTP) | 32K | 38 s | 88 tok/s | 103–108 tok/s | 99 tok/s | 10.6 GiB | 94–96% |
+| `iq4-df2` (+ DFlash2 drafter) | 32K | 38 s | 39 tok/s | 100–120 tok/s | 141 tok/s | 10.6 GiB | 90–97% |
+| `iq4-64k` | 64K | 38 s | 87 tok/s | 90–111 tok/s | 106 tok/s | 10.6 GiB | 94–96% |
+| `iq4-128k` (BasinKV) | 128K | 40 s | 72 tok/s | 76–88 tok/s | 78 tok/s | 10.6 GiB | 94–97% |
+
+VRAM in use is the whole card as `nvidia-smi` reports it, including about 1.2 GiB taken by the desktop. With the model loaded, 15–20 GB of system RAM stayed free.
+
+In a separate `iq4-df2` session started through `mk12-run.bat`, 400-token runs reached 131–165 tok/s and a complete 1,510-token answer ran at 157 tok/s, so DFlash2 speed depends noticeably on the prompt: expect roughly 100–160 tok/s on code.
+
+### Long prompts
+
+| Preset | Prompt size | Time to first token | Prompt speed | Generation with that prompt in context |
+| --- | --- | --- | --- | --- |
+| `iq4-32k` | 12,843 tokens | 13.3 s | ~960 tok/s | 78 tok/s |
+| `iq4-df2` | 12,843 tokens | 12.3 s | ~1,040 tok/s | 74 tok/s |
+| `iq4-64k` | 46,486 tokens | 34.4 s | ~1,350 tok/s | 80 tok/s |
+| `iq4-128k` | 91,953 tokens | 97.6 s | ~940 tok/s | 60 tok/s |
+
+A short request sent right after the long one ran at 86–94 tok/s on the 32K and 64K presets and at 70 tok/s on `iq4-128k`.
+
+The `UD-Q4_K_XL` presets (`q4-*`) were not measured: that model file was not on the machine.
+
+---
+
+## Building from source
+
+### Requirements
 - Windows 10/11 x64
 - **NVIDIA CUDA Toolkit 13.0+**
-- **MSVC C++ Build Tools** (Visual Studio 2019 або 2022)
+- **MSVC C++ Build Tools** (Visual Studio 2019 or 2022)
 - **Rust** (`cargo`, `rustc`)
-- **Python 3.11+** з `cmake` та `ninja`:
+- **Python 3.11+** with `cmake` and `ninja`:
   ```powershell
   python -m pip install --user cmake ninja
   ```
 
-### Команда збірки та тестів
+### Build and test commands
 ```cmd
 mk12-build.bat
 run-tests.bat
 ```
-`mk12-build.bat` автоматично проганяє Rust/ASM parity-тести (`cargo test --release`), збирає `mk12_core.lib` під `znver3` і компілює `bin\strata-poly.exe` під CUDA 13 `sm_120`. `run-tests.bat` проганяє весь пакет інтеграційних тестів (`mk12-core`, сервер/токенізатор, ABI-синхронізацію Rust↔C, валідацію лаунчерів і аудит бінарника `sm_120`).
+`mk12-build.bat` runs the Rust/ASM parity tests (`cargo test --release`), builds `mk12_core.lib` for `znver3` and compiles `bin\strata-poly.exe` for CUDA 13 `sm_120`. `run-tests.bat` runs the whole integration test suite (`mk12-core`, server/tokenizer, Rust↔C ABI sync, launcher validation and the `sm_120` binary audit). `run-tests.bat --release` is the release gate: a missing `bin\strata-poly.exe` or `cuobjdump` fails instead of being skipped. `set MK12_BUILD_JOBS=4` before `mk12-build.bat` limits the parallel compile jobs on a busy machine. The CPU-only C++ tests (`mk12_cpu_experts_test`, `cpu_x4_test`) are built with `cmake -S engine -B engine\build -DSTRATA_BUILD_TESTS=ON` and run by `run-tests.bat` when present.
 
 ---
 
-## Запуск у консолі (`PStrata MK START`)
+## Running in a console (`PStrata MK START`)
 
-Як і `PolyStrata START` на робочому столі, у проєкті є інтерактивний консольний лаунчер, який зупиняє попередні інстанси на порту `8080`, перевіряє `guard-gpu.ps1` (якщо встановлено) та запускає **Qwen4-35B-A3B** прямо у вікні консолі, щоб було видно живі логи `tok/s`, hit-rate експертів у VRAM і запити від клієнта:
+Like `PolyStrata START` on the desktop, the project has an interactive console launcher. It stops previous instances on port `8080`, runs `guard-gpu.ps1` (if installed) and starts **Qwen4-35B-A3B** right in the console window, so the live `tok/s` logs, the VRAM expert hit rate and client requests stay visible:
 
-- **Швидкий запуск із кореня проєкту:** `PStrata-MK-START.bat` (або `win\start-pstrata-mk.cmd`)
-- **Прямий вибір пресету без меню:**
+- **Quick start from the project root:** `PStrata-MK-START.bat` (or `win\start-pstrata-mk.cmd`)
+- **Pick a preset directly, without the menu:**
   ```cmd
   win\start-pstrata-mk.cmd q4-32k      :: UD-Q4_K_XL, 32K, Q8_0 KV + MTP
-  win\start-pstrata-mk.cmd iq4-32k     :: UD-IQ4_XS,  32K (найвищий tok/s на 12 GB VRAM)
-  win\start-pstrata-mk.cmd q4-64k      :: UD-Q4_K_XL, 64K (довгі кодинг-сесії в Pi)
-  win\start-pstrata-mk.cmd iq4-128k    :: UD-IQ4_XS,  128K із BasinKV sparse offload
+  win\start-pstrata-mk.cmd iq4-32k     :: UD-IQ4_XS,  32K (highest tok/s on 12 GB VRAM)
+  win\start-pstrata-mk.cmd q4-64k      :: UD-Q4_K_XL, 64K (long coding sessions in Pi)
+  win\start-pstrata-mk.cmd iq4-128k    :: UD-IQ4_XS,  128K with BasinKV sparse offload
   ```
-- **Зупинка і звільнення VRAM:** `win\stop-pstrata-mk.cmd`
-- **Створити ярлики на робочому столі** (`PStrata MK START`, `PStrata MK STOP`, `Pi GUI (PStrata MK)`):
+- **Stop and free the VRAM:** `win\stop-pstrata-mk.cmd`
+- **Create desktop shortcuts** (`PStrata MK START`, `PStrata MK STOP`, `Pi GUI (PStrata MK)`):
   ```powershell
   powershell -ExecutionPolicy Bypass -File win\create-desktop-shortcuts.ps1
   ```
 
-Підтримуються обидва 4-біт GGUF-шарди Unsloth для `Qwen4-35B-A3B` (`UD-Q4_K_XL` та `UD-IQ4_XS`). Лаунчер автоматично шукає їх у `C:\PolyStrata-data\models\`, `PStrata-MK\models\`, `D:\Models\` (або через змінні `PSTRATA_QWEN4_Q4` / `PSTRATA_QWEN4_IQ4`). Шард 2 (11.52 GiB PLE-таблиця) підхоплюється автоматично з тієї ж теки.
+Both Unsloth 4-bit GGUF builds of `Qwen4-35B-A3B` are supported (`UD-Q4_K_XL` and `UD-IQ4_XS`). The launcher looks for them in `C:\PolyStrata-data\models\`, `PStrata-MK\models\` and `D:\Models\` (or takes the paths from the `PSTRATA_QWEN4_Q4` / `PSTRATA_QWEN4_IQ4` variables). Shard 2 (the 11.52 GiB PLE table) is picked up automatically from the same folder.
 
-Прямий запуск через `mk12-run.bat`:
+Running directly through `mk12-run.bat`:
 ```cmd
-:: 32K контекст, Q8_0 KV, вбудований MTP
+:: 32K context, Q8_0 KV, built-in MTP
 mk12-run.bat C:\PolyStrata-data\models\qwen4-UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf 32768
 
-:: 32K + зовнішній DFlash2 драфтер (максимум tok/s на коді)
+:: 32K + external DFlash2 drafter (maximum tok/s on code)
 mk12-run.bat C:\PolyStrata-data\models\qwen4-UD-IQ4_XS\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf 32768 --dflash2 C:\PolyStrata-data\models\qwen4-dflash2\model.safetensors
 
-:: 128K довгий контекст із BasinKV sparse offload
+:: 128K long context with BasinKV sparse offload
 mk12-run.bat C:\PolyStrata-data\models\qwen4-UD-IQ4_XS\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf 131072 --basinkv
 ```
 
-Після запуску API доступний за адресою `http://127.0.0.1:8080/v1`.
+Once started, the API is available at `http://127.0.0.1:8080/v1`.
 
 ---
 
-## Рекомендації для Pi Harness та Pi GUI
+## Recommendations for Pi Harness and Pi GUI
 
-PStrata MK повністю сумісний із **Pi Harness** та **Pi GUI** (`pi-gui.exe`) через локальний OpenAI-сумісний API `http://127.0.0.1:8080/v1` (включно з XML tool calls, компактним `<think>...</think>` та рівнями міркування `off` / `low` / `high` / `xhigh`).
+PStrata MK is fully compatible with **Pi Harness** and **Pi GUI** (`pi-gui.exe`) through the local OpenAI-compatible API at `http://127.0.0.1:8080/v1` (including XML tool calls, compact `<think>...</think>` and the reasoning levels `off` / `low` / `high` / `xhigh`).
 
-### 1. Конфіг у `%USERPROFILE%\.pi\agent\models.json`
-Додай профілі Qwen4 у свій `polystrata`-провайдер (або окремий провайдер `pstrata-mk` на тому ж `127.0.0.1:8080/v1`):
+### 1. Config in `%USERPROFILE%\.pi\agent\models.json`
+Add the Qwen4 profiles to your `polystrata` provider (or to a separate `pstrata-mk` provider on the same `127.0.0.1:8080/v1`):
 
 ```json
 {
@@ -151,22 +181,22 @@ PStrata MK повністю сумісний із **Pi Harness** та **Pi GUI**
 }
 ```
 
-### 2. Практичні поради саме під Pi Harness + Pi GUI на RTX 5070 (12 GB) / 32 GB RAM
-1. **Тримай модель і Pi GUI розділеними:** спочатку запускай **`PStrata MK START`** (жива консоль із логами VRAM / `tok/s`), і вже потім відкривай **Pi GUI** (`Pi GUI (PStrata MK)`). Так Pi ніколи не запустить дубль моделі в GPU, а ти бачиш реальний cache hit-rate експертів на кожному кроці агента.
-2. **Не задавай `samplingParams` у профілі `qwen4-fast`, якщо хочеш максимум `tok/s`:** коли запит не передає `temperature`/`top_p`, `strata-poly` лишається в greedy-режимі, де вбудований **MTP** (і особливо **DFlash2**) дає максимальний acceptance rate на коді. Для більш «творчих» відповідей використовуй офіційні параметри Qwen4 Thinking: `temperature: 1.0`, `top_p: 0.95`, `top_k: 20` (як у профілі `qwen4-128k` вище).
-3. **Узгоджуй `contextWindow` у Pi з контекстом запуску:**
-   - На щодень для Pi-агента (редагування файлів, рефакторинг, тули) оптимально **32K–64K (`Q8_0` KV)** — це залишає максимум із 12 GB VRAM під гарячі MoE-експерти і тримає високий `tok/s`.
-   - Якщо піднімаєш **128K** — обов'язково обирай пресет **`BasinKV`** (`q4-128k` / `iq4-128k`), інакше KV-кеш з'їсть слоти експертів у 12 GB VRAM.
-   - Виставляй у Pi `contextWindow` рівним (або на 4K меншим) від `--max-context`, щоб авто-компакція Pi спрацьовувала плавно, не ламаючи prompt-cache.
-4. **Рівні мислення (Thinking) у Pi GUI:**
-   - **`low`** — найкращий баланс для рутинних кроків Pi (пошук файлів, дрібні правки, shell-команди): мінімум зайвих `<think>`-токенів, швидкий цикл інструментів.
-   - **`high`** — дефолт для складного дебагу й багатофайлових змін.
-   - **`xhigh`** — нативна фіча Qwen4 для важкої архітектури й алгоритмів (не тримай постійно ввімкненою на дрібних правках, бо з'їдає контекст).
-5. **Кеш сесій та повторювані системні промпти Pi:** у `mk12-run.bat` уже ввімкнено `--conversation-cache-mib auto` та `--expert-profile data\expert-profile.txt`. Після 1–2 реальних кодинг-сесій у Pi файл профілю експертів набере статистику твого стилю роботи, і найгарячіші експерти для коду/tool-calling стабільно закріпляться у 12 GB VRAM (помітний приріст `tok/s` на кожному наступному запуску).
-6. **Пам'ять на 32 GB RAM під час роботи Pi GUI:** Electron-додатки (Pi GUI + браузер) самі можуть забирати 4–8 GB RAM. При запуску `UD-Q4_K_XL` (21.4 GB експертів + 11.5 GB PLE) закривай зайві важкі вкладки або використовуй **`UD-IQ4_XS`** — він легший на ~4 GB, краще тримається в 12 GB VRAM і дає стабільніший `tok/s` паралельно з Pi GUI та IDE.
+### 2. Practical tips for Pi Harness + Pi GUI on an RTX 5070 (12 GB) / 32 GB RAM
+1. **Keep the model and Pi GUI separate:** start **`PStrata MK START`** first (a live console with VRAM / `tok/s` logs) and only then open **Pi GUI** (`Pi GUI (PStrata MK)`). That way Pi never starts a second copy of the model on the GPU, and you see the real expert cache hit rate on every agent step.
+2. **Do not set `samplingParams` in the `qwen4-fast` profile if you want maximum `tok/s`:** when a request passes no `temperature`/`top_p`, `strata-poly` stays in greedy mode, where the built-in **MTP** (and **DFlash2** even more so) gets its highest acceptance rate on code. For more "creative" answers use the official Qwen4 Thinking parameters: `temperature: 1.0`, `top_p: 0.95`, `top_k: 20` (as in the `qwen4-128k` profile above).
+3. **Match `contextWindow` in Pi to the context the model was started with:**
+   - For everyday Pi agent work (editing files, refactoring, tools) **32K–64K (`Q8_0` KV)** is the sweet spot — it leaves most of the 12 GB VRAM for hot MoE experts and keeps `tok/s` high.
+   - If you go up to **128K**, always pick a **`BasinKV`** preset (`q4-128k` / `iq4-128k`); otherwise the KV cache eats the expert slots in the 12 GB of VRAM.
+   - Set `contextWindow` in Pi equal to `--max-context` (or 4K below it), so Pi's auto-compaction kicks in smoothly without breaking the prompt cache.
+4. **Thinking levels in Pi GUI:**
+   - **`low`** — the best balance for routine Pi steps (finding files, small edits, shell commands): few extra `<think>` tokens and a fast tool loop.
+   - **`high`** — the default for hard debugging and multi-file changes.
+   - **`xhigh`** — a native Qwen4 feature for heavy architecture and algorithm work (do not leave it on for small edits; it eats context).
+5. **Session cache and Pi's repeated system prompts:** `mk12-run.bat` already enables `--conversation-cache-mib auto` and `--expert-profile data\expert-profile.txt`. After 1–2 real coding sessions in Pi, the expert profile file collects statistics on how you work, and the hottest experts for code and tool calling settle in the 12 GB of VRAM (a noticeable `tok/s` gain on every later start).
+6. **Memory on 32 GB RAM while Pi GUI is running:** Electron apps (Pi GUI + a browser) can take 4–8 GB of RAM on their own. When running `UD-Q4_K_XL` (21.4 GB of experts + 11.5 GB PLE), close heavy tabs you do not need, or use **`UD-IQ4_XS`** — it is ~4 GB lighter, fits the 12 GB of VRAM better and gives a steadier `tok/s` next to Pi GUI and an IDE.
 
 ---
 
-## Ліцензія та подяки
-- Базова архітектура, CUDA-ядра Qwen4/BasinKV/DFlash2 і серверна частина базуються на [**PolyStrata**](https://github.com/simplexai-labs/PolyStrata) та [**Strata**](https://github.com/Niko1221/Strata).
-- Поширюється за ліцензією з файлу [LICENSE](LICENSE).
+## License and credits
+- The base architecture, the Qwen4/BasinKV/DFlash2 CUDA kernels and the server are based on [**PolyStrata**](https://github.com/simplexai-labs/PolyStrata) and [**Strata**](https://github.com/Niko1221/Strata).
+- Distributed under the license in the [LICENSE](LICENSE) file.
