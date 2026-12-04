@@ -1,13 +1,13 @@
 @echo off
 setlocal
-title PStrata MK: START (Qwen4-35B-A3B)
+title Damask: START (Qwen4-35B-A3B)
 rem Usage:
-rem   start-pstrata-mk.cmd              -> interactive console menu
-rem   start-pstrata-mk.cmd q4-32k       -> Qwen4 UD-Q4_K_XL 32K (fast Q8_0 KV)
-rem   start-pstrata-mk.cmd iq4-32k      -> Qwen4 UD-IQ4_XS  32K (fastest 4-bit)
-rem   start-pstrata-mk.cmd q4-128k      -> Qwen4 UD-Q4_K_XL 128K (BasinKV)
-rem   start-pstrata-mk.cmd iq4-128k     -> Qwen4 UD-IQ4_XS  128K (BasinKV)
-rem   start-pstrata-mk.cmd q4-32k --force
+rem   start-damask.cmd              -> interactive console menu
+rem   start-damask.cmd q4-32k       -> Qwen4 UD-Q4_K_XL 32K (fast Q8_0 KV)
+rem   start-damask.cmd iq4-32k      -> Qwen4 UD-IQ4_XS  32K (fastest 4-bit)
+rem   start-damask.cmd q4-128k      -> Qwen4 UD-Q4_K_XL 128K (BasinKV)
+rem   start-damask.cmd iq4-128k     -> Qwen4 UD-IQ4_XS  128K (BasinKV)
+rem   start-damask.cmd q4-32k --force
 
 set "P1=%~1"
 set "P2=%~2"

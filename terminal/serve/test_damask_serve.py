@@ -1,4 +1,4 @@
-"""Focused, self-contained pytest suite for PStrata-MK Qwen4 & Pi Harness/GUI server behavior.
+"""Focused, self-contained pytest suite for Damask Qwen4 & Pi Harness/GUI server behavior.
 
 Runs completely offline without GPU or engine subprocesses (uses MockEngine + ByteTokenizer / subset tokenizer).
 """

@@ -1,4 +1,4 @@
-"""Deterministic verification suite for PStrata-MK launchers, CMake deps, PowerShell ASTs, and Rust<->C ABI."""
+"""Deterministic verification suite for Damask launchers, CMake deps, PowerShell ASTs, and Rust<->C ABI."""
 
 from __future__ import annotations
 
@@ -19,11 +19,11 @@ WIN_DIR = ROOT / "win"
 REQUIRED_LAUNCHERS = (
     "mk12-build.bat",
     "mk12-run.bat",
-    "PStrata-MK-START.bat",
-    "win/start-pstrata-mk.cmd",
+    "Damask-START.bat",
+    "win/start-damask.cmd",
     "win/start-qwen4.ps1",
-    "win/stop-pstrata-mk.cmd",
-    "win/pi-gui-pstrata-mk.cmd",
+    "win/stop-damask.cmd",
+    "win/pi-gui-damask.cmd",
     "win/create-desktop-shortcuts.ps1",
 )
 
@@ -382,7 +382,7 @@ def test_cuda13_bin_x64_runtime_dll_handling() -> None:
 def test_start_qwen4_presets_unique_quant_dflash2_and_flags() -> None:
     """start-qwen4.ps1 must define unique keys, Q4_K_XL & IQ4_XS, DFlash2 auto-detect, and --basinkv/--dflash2."""
     ps1_text = (WIN_DIR / "start-qwen4.ps1").read_text(encoding="utf-8")
-    start_cmd_text = (WIN_DIR / "start-pstrata-mk.cmd").read_text(encoding="utf-8")
+    start_cmd_text = (WIN_DIR / "start-damask.cmd").read_text(encoding="utf-8")
 
     # Extract all preset hashtable entries: @{ Key = '...'; ... }
     preset_pattern = re.compile(
@@ -398,14 +398,14 @@ def test_start_qwen4_presets_unique_quant_dflash2_and_flags() -> None:
     by_key = {k: {"label": lbl, "model": mdl, "ctx": int(ctx), "extra": ext} for k, lbl, mdl, ctx, ext in presets}
 
     # Both Q4_K_XL and IQ4_XS discovery and presets
-    assert "Find-Qwen4Shard -QuantTag 'Q4_K_XL' -EnvVar 'PSTRATA_QWEN4_Q4'" in ps1_text
-    assert "Find-Qwen4Shard -QuantTag 'IQ4_XS'  -EnvVar 'PSTRATA_QWEN4_IQ4'" in ps1_text
+    assert "Find-Qwen4Shard -QuantTag 'Q4_K_XL' -EnvVar 'DAMASK_QWEN4_Q4'" in ps1_text
+    assert "Find-Qwen4Shard -QuantTag 'IQ4_XS'  -EnvVar 'DAMASK_QWEN4_IQ4'" in ps1_text
     assert any(v["model"] == "$q4Path" for v in by_key.values()), "No preset uses $q4Path"
     assert any(v["model"] == "$iq4Path" for v in by_key.values()), "No preset uses $iq4Path"
 
     # DFlash2 auto-detection and presets
     assert "function Find-DFlash2" in ps1_text
-    assert "PSTRATA_DFLASH2" in ps1_text
+    assert "DAMASK_DFLASH2" in ps1_text
     assert 'Filter "model.safetensors"' in ps1_text
     assert re.search(r"if\s*\(\$df2Path\)", ps1_text), "DFlash2 presets must be conditionally added when $df2Path is found"
     for df2_key in ("q4-df2", "iq4-df2"):
@@ -418,11 +418,11 @@ def test_start_qwen4_presets_unique_quant_dflash2_and_flags() -> None:
         assert by_key[bkv_key]["ctx"] == 131072
         assert "'--basinkv'" in by_key[bkv_key]["extra"]
 
-    # Verify presets advertised in win/start-pstrata-mk.cmd actually exist in start-qwen4.ps1
-    documented_choices = re.findall(r"start-pstrata-mk\.cmd\s+([a-z][a-z0-9-]*)", start_cmd_text)
-    assert documented_choices, "Expected documented preset choices in start-pstrata-mk.cmd"
+    # Verify presets advertised in win/start-damask.cmd actually exist in start-qwen4.ps1
+    documented_choices = re.findall(r"start-damask\.cmd\s+([a-z][a-z0-9-]*)", start_cmd_text)
+    assert documented_choices, "Expected documented preset choices in start-damask.cmd"
     for choice in documented_choices:
-        assert choice in by_key, f"start-pstrata-mk.cmd documents unknown choice {choice!r}"
+        assert choice in by_key, f"start-damask.cmd documents unknown choice {choice!r}"
 
     # Verify start-qwen4.ps1 forwards extra args cleanly to mk12-run.bat
     assert re.search(
@@ -433,17 +433,17 @@ def test_start_qwen4_presets_unique_quant_dflash2_and_flags() -> None:
 
 def test_launcher_cross_references_and_server_paths_exist() -> None:
     """Wrapper batch scripts, desktop shortcut targets, and server/tokenizer Python scripts must exist."""
-    root_start = (ROOT / "PStrata-MK-START.bat").read_text(encoding="utf-8")
-    assert r'win\start-pstrata-mk.cmd' in root_start
+    root_start = (ROOT / "Damask-START.bat").read_text(encoding="utf-8")
+    assert r'win\start-damask.cmd' in root_start
 
-    start_cmd = (WIN_DIR / "start-pstrata-mk.cmd").read_text(encoding="utf-8")
+    start_cmd = (WIN_DIR / "start-damask.cmd").read_text(encoding="utf-8")
     assert "start-qwen4.ps1" in start_cmd
 
     shortcuts_ps1 = (WIN_DIR / "create-desktop-shortcuts.ps1").read_text(encoding="utf-8")
     for target in (
-        r"win\start-pstrata-mk.cmd",
-        r"win\stop-pstrata-mk.cmd",
-        r"win\pi-gui-pstrata-mk.cmd",
+        r"win\start-damask.cmd",
+        r"win\stop-damask.cmd",
+        r"win\pi-gui-damask.cmd",
     ):
         assert target in shortcuts_ps1, f"create-desktop-shortcuts.ps1 missing target {target}"
         assert (ROOT / target).is_file(), f"Shortcut target does not exist: {target}"

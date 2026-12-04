@@ -1,4 +1,4 @@
-// src/poly/main.cpp - PStrata MK (strata-poly): Qwen4-35B-A3B exclusive CUDA sm_120 + Zen 3 engine.
+// src/poly/main.cpp - Damask (strata-poly): Qwen4-35B-A3B exclusive CUDA sm_120 + Zen 3 engine.
 //
 //   strata-poly --model M.gguf --tokens 1,2,3 [--max-new N]   one prompt; prints the generated ids
 //   strata-poly --model M.gguf --serve                        the line protocol serve/server.py speaks
@@ -2267,14 +2267,14 @@ void usage() {
 #endif
     std::fprintf(stderr,
                  "usage: strata-poly --model FILE.gguf (--serve | --tokens ID,ID,... [--max-new N])\n"
-                 "  --max-context N        tokens the attention caches hold (PStrata MK default 32768)\n"
-                 "  --threads N            CPU threads for the experts that are not in VRAM (PStrata MK default: 12\n"
+                 "  --max-context N        tokens the attention caches hold (Damask default 32768)\n"
+                 "  --threads N            CPU threads for the experts that are not in VRAM (Damask default: 12\n"
                  "                         physical Zen 3 CCD-pinned cores via mk12-core)\n"
                  "  --vram-reserve-mib N   VRAM left free beside the expert cache, 256 at least (default: a\n"
                  "                         thirty-second of the card, 256 to 768, or a sixteenth, 512 to 1024,\n"
                  "                         when the PC's free RAM is within 4 GiB of the model's files, and then\n"
                  "                         kept whole; else half of it after the first request)\n"
-                 "  --vram-pool            claim the card's VRAM once at load (PStrata MK default: ON; what is free\n"
+                 "  --vram-pool            claim the card's VRAM once at load (Damask default: ON; what is free\n"
                  "                         but for the reserve above), keep it for the whole run and move it between\n"
                  "                         the expert cache and the attention caches as the context grows and shrinks,\n"
                  "                         in 2 MiB pieces; nothing is given back to the card (needs VMM)\n"
@@ -2318,7 +2318,7 @@ void usage() {
                  "  --basinkv-alpha F      BasinKV Quest shrunk-box radius weight in [0, 1] (default -1 = auto:\n"
                  "                         0.25 for head_dim >= 256, 1.0 below)\n"
                  "  --basinkv-beta F       BasinKV SphereIndex subspace radius weight >= 0 (default 0.10)\n"
-                 "  --kv fmt               the K and V attention caches' format: q8_0 (PStrata MK default, half the\n"
+                 "  --kv fmt               the K and V attention caches' format: q8_0 (Damask default, half the\n"
                  "                         KV VRAM; auto-switches to fp16 when --basinkv is enabled); fp16 (exact);\n"
                  "                         q4_0 (4-bit KV cache, 47%% smaller Host/PCIe footprint with --kv-resident)\n"
 #if defined(STRATA_GPU_METAL)
@@ -2344,7 +2344,7 @@ void usage() {
                  "  --stage-ahead N        from N tokens, a batch copies those experts before it routes (default 1024,\n"
                  "                         0 = never)\n"
                  "  --stage-ring 0|1       a batch's staged experts go through the staging buffer's two halves in turn,\n"
-                 "                         each round copied while the one before it is multiplied (PStrata MK default 1;\n"
+                 "                         each round copied while the one before it is multiplied (Damask default 1;\n"
                  "                         also STRATA_POLY_STAGE_RING=1); no more VRAM, needs --stage-ahead\n"
                  "  --stage-read-mib N     a prompt read of several batches grows the staging buffer to N MiB (at\n"
                  "                         most a layer's experts) with VRAM the expert cache lends it until the\n"
@@ -2391,10 +2391,10 @@ void usage() {
                  "                         and --eos-ids also take @FILE: the list in that file)\n"
                  "  --tail-skip N          an expert outside VRAM that every token of a window ranks at place N+1\n"
                  "                         or later among its experts is left out: faster, and the answers move a\n"
-                 "                         little (PStrata MK default 4; pass 0 for bit-exact)\n"
+                 "                         little (Damask default 4; pass 0 for bit-exact)\n"
                  "  --defer-rank N         Expert Deferral: a CPU-missed expert whose min rank in a decode / verify\n"
                  "                         call is >= N is computed asynchronously while the card runs the next layer\n"
-                 "                         and merged there (PStrata MK default 4; -1 or off = byte-identical; 0 =\n"
+                 "                         and merged there (Damask default 4; -1 or off = byte-identical; 0 =\n"
                  "                         defer all CPU misses; STRATA_DEFER_RANK=N overrides)\n"
                  "  --route-top N          a token's experts from place N+1 on are left out, in VRAM or not, where\n"
                  "                         the host routes (default 0 = none is)\n"

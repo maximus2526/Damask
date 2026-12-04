@@ -79,7 +79,7 @@ bool pdl_launch_ok(const void* kernel, cudaStream_t stream) {
     return true;
 }
 
-// AMD RDNA paths are stripped in PStrata MK (NVIDIA Blackwell sm_120 exclusive).
+// AMD RDNA paths are stripped in Damask (NVIDIA Blackwell sm_120 exclusive).
 bool rdna_q6k_mmvq(const void*, const void*, float*, int, int, int, void*) { return false; }
 bool rdna_kq_mmvq(int, const void*, const void*, float*, int, int, int, void*) { return false; }
 bool rdna_q80_wmma_mmvq(const void*, const void*, float*, int, int, int, void*) { return false; }
@@ -88,9 +88,9 @@ bool rdna_q80_wmma_mmvq(const void*, const void*, float*, int, int, int, void*) 
 
 namespace strata::poly {
 
-// Inkling 2 SiTU activation is stripped in PStrata MK (Qwen4-35B-A3B uses SwiGLU exclusively).
+// Inkling 2 SiTU activation is stripped in Damask (Qwen4-35B-A3B uses SwiGLU exclusively).
 void situ_rows(const float*, float*, int, int, float, float, void*, void*, const ExpertScales*) {
-    throw std::runtime_error("situ_rows is not used by Qwen4-35B-A3B in PStrata MK");
+    throw std::runtime_error("situ_rows is not used by Qwen4-35B-A3B in Damask");
 }
 
 }  // namespace strata::poly

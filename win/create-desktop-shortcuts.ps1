@@ -6,9 +6,9 @@ $Desktop = [Environment]::GetFolderPath('Desktop')
 $Wsh = New-Object -ComObject WScript.Shell
 
 $shortcuts = @(
-    @{ Name = 'PStrata MK START.lnk';       Target = (Join-Path $Root 'win\start-pstrata-mk.cmd');   Desc = 'Start Qwen4-35B-A3B in console (PStrata MK)' },
-    @{ Name = 'PStrata MK STOP.lnk';        Target = (Join-Path $Root 'win\stop-pstrata-mk.cmd');    Desc = 'Stop PStrata MK server and release RTX 5070 VRAM' },
-    @{ Name = 'Pi GUI (PStrata MK).lnk';    Target = (Join-Path $Root 'win\pi-gui-pstrata-mk.cmd');  Desc = 'Open Pi GUI for PStrata MK (127.0.0.1:8080/v1)' }
+    @{ Name = 'Damask START.lnk';       Target = (Join-Path $Root 'win\start-damask.cmd');   Desc = 'Start Qwen4-35B-A3B in console (Damask)' },
+    @{ Name = 'Damask STOP.lnk';        Target = (Join-Path $Root 'win\stop-damask.cmd');    Desc = 'Stop Damask server and release RTX 5070 VRAM' },
+    @{ Name = 'Pi GUI (Damask).lnk';    Target = (Join-Path $Root 'win\pi-gui-damask.cmd');  Desc = 'Open Pi GUI for Damask (127.0.0.1:8080/v1)' }
 )
 
 foreach ($s in $shortcuts) {

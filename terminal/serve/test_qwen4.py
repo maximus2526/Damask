@@ -631,7 +631,7 @@ class Issue415PromptCacheIsolation(unittest.TestCase):
         try:
             from serve.test_models import Stopped, install
         except ModuleNotFoundError:
-            self.skipTest("multi-model serve.test_models stripped in single-model PStrata MK")
+            self.skipTest("multi-model serve.test_models stripped in single-model Damask")
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             cfg_a = install(root, "alpha", "qwen4exp", "alpha.gguf")

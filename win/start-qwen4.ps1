@@ -3,8 +3,8 @@ param(
     [switch]$Force
 )
 
-# PStrata MK interactive console launcher for Qwen4-35B-A3B (UD-Q4_K_XL / UD-IQ4_XS).
-# Stops any previous PolyStrata / PStrata MK instance on port 8080, runs optional GPU guard,
+# Damask interactive console launcher for Qwen4-35B-A3B (UD-Q4_K_XL / UD-IQ4_XS).
+# Stops any previous PolyStrata / Damask instance on port 8080, runs optional GPU guard,
 # then starts Qwen4-35B-A3B directly in the console window so live tok/s & VRAM logs are visible.
 $ErrorActionPreference = 'SilentlyContinue'
 
@@ -33,7 +33,7 @@ function Find-Qwen4Shard {
 }
 
 function Find-DFlash2 {
-    if ($env:PSTRATA_DFLASH2 -and (Test-Path $env:PSTRATA_DFLASH2)) { return $env:PSTRATA_DFLASH2 }
+    if ($env:DAMASK_DFLASH2 -and (Test-Path $env:DAMASK_DFLASH2)) { return $env:DAMASK_DFLASH2 }
     $searchRoots = @('C:\PolyStrata-data\models', (Join-Path $Root 'models'), 'D:\Models')
     foreach ($dir in $searchRoots) {
         if (-not (Test-Path $dir)) { continue }
@@ -44,8 +44,8 @@ function Find-DFlash2 {
     return $null
 }
 
-$q4Path  = Find-Qwen4Shard -QuantTag 'Q4_K_XL' -EnvVar 'PSTRATA_QWEN4_Q4'
-$iq4Path = Find-Qwen4Shard -QuantTag 'IQ4_XS'  -EnvVar 'PSTRATA_QWEN4_IQ4'
+$q4Path  = Find-Qwen4Shard -QuantTag 'Q4_K_XL' -EnvVar 'DAMASK_QWEN4_Q4'
+$iq4Path = Find-Qwen4Shard -QuantTag 'IQ4_XS'  -EnvVar 'DAMASK_QWEN4_IQ4'
 $df2Path = Find-DFlash2
 
 $presets = @(
@@ -66,10 +66,10 @@ if ($df2Path) {
 function Show-Menu {
     Write-Host ''
     Write-Host '  ==============================================================' -ForegroundColor DarkCyan
-    Write-Host '   PStrata MK  [Qwen4-35B-A3B | RTX 5070 sm_120 | Ryzen 9 5900X]' -ForegroundColor Cyan
+    Write-Host '   Damask  [Qwen4-35B-A3B | RTX 5070 sm_120 | Ryzen 9 5900X]' -ForegroundColor Cyan
     Write-Host '  ==============================================================' -ForegroundColor DarkCyan
-    Write-Host ("   UD-Q4_K_XL : " + $(if ($q4Path)  { $q4Path }  else { '(not found - set PSTRATA_QWEN4_Q4 or drop in C:\PolyStrata-data\models)' })) -ForegroundColor DarkGray
-    Write-Host ("   UD-IQ4_XS  : " + $(if ($iq4Path) { $iq4Path } else { '(not found - set PSTRATA_QWEN4_IQ4 or drop in C:\PolyStrata-data\models)' })) -ForegroundColor DarkGray
+    Write-Host ("   UD-Q4_K_XL : " + $(if ($q4Path)  { $q4Path }  else { '(not found - set DAMASK_QWEN4_Q4 or drop in C:\PolyStrata-data\models)' })) -ForegroundColor DarkGray
+    Write-Host ("   UD-IQ4_XS  : " + $(if ($iq4Path) { $iq4Path } else { '(not found - set DAMASK_QWEN4_IQ4 or drop in C:\PolyStrata-data\models)' })) -ForegroundColor DarkGray
     if ($df2Path) { Write-Host ("   DFlash2    : " + $df2Path) -ForegroundColor DarkGray }
     Write-Host ''
     for ($i = 0; $i -lt $presets.Count; $i++) {
@@ -113,7 +113,7 @@ if (-not $modelPath -or -not (Test-Path $modelPath)) {
 }
 
 Write-Host ''
-Write-Host '  Stopping any running PolyStrata / PStrata MK server on port 8080...' -ForegroundColor DarkGray
+Write-Host '  Stopping any running PolyStrata / Damask server on port 8080...' -ForegroundColor DarkGray
 Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -match 'serve[\\/]server\.py' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Get-Process strata-poly -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

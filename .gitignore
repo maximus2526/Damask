@@ -130,7 +130,7 @@ node_modules/
 /terminal/.venv-build/
 /.venv-build/
 
-# PStrata MK build & runtime artifacts
+# Damask build & runtime artifacts
 bin/
 data/
 engine/build/

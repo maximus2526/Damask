@@ -1,4 +1,4 @@
-"""Release-readiness audit suite for PStrata-MK repository and built binary."""
+"""Release-readiness audit suite for Damask repository and built binary."""
 
 from __future__ import annotations
 

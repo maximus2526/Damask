@@ -1,6 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
-cd /d "%~dp0"
+set "ROOT=%~dp0"
+cd /d "%ROOT%"
 
 :: MK-12Strata Launcher for Qwen4-35B-A3B (UD-Q4_K_XL / UD-IQ4_XS)
 :: Tuned for RTX 5070 12 GB (sm_120, PCIe 3.0 x16) + Ryzen 9 5900X (12C Zen 3) + 32 GB RAM
@@ -49,7 +50,7 @@ shift
 goto loop_args
 :done_args
 
-set ENGINE=%~dp0bin\strata-poly.exe
+set ENGINE=%ROOT%bin\strata-poly.exe
 if not exist "%ENGINE%" (
     echo [ERROR] %ENGINE% not found. Run mk12-build.bat first!
     exit /b 1
@@ -62,7 +63,7 @@ for %%V in (v13.2 v13.1 v13.0) do (
 )
 :cuda_rt_ok
 
-set DATA_DIR=%~dp0data
+set DATA_DIR=%ROOT%data
 if not exist "%DATA_DIR%" mkdir "%DATA_DIR%"
 set TOK_DIR=%DATA_DIR%\tokenizer
 set PROFILE=%DATA_DIR%\expert-profile.txt
@@ -75,14 +76,15 @@ if not exist "%TOK_DIR%\tokenizer.json" (
 )
 
 :: Start OpenAI + Anthropic API server on http://127.0.0.1:8080/v1
-echo [MK-12] Starting Qwen4-35B-A3B API server (ctx=%CTX%, RTX 5070 12 GB + Ryzen 9 5900X)...
+:: Generate run-config JSON for terminal\serve\server.py (--engine strata --config ...)
+set RUN_CFG=%DATA_DIR%\damask-run.json
+python -c "import json,sys; exe,model,tok,prof,ctx,out=sys.argv[1:7]; raw=sys.argv[7:]; extra=[a[13:] if a.startswith('--engine-arg=') else a for a in raw if not a=='--engine-arg']; extra=['--draft-model' if x=='--dflash2' else x for x in extra]; args=['--model',model,'--max-context',str(ctx),'--expert-profile',prof,'--conversation-cache-mib','auto']+extra; cfg={'exe':exe,'tokenizer':tok,'model_name':'qwen4-35b-a3b','family':'qwen4','arch':'qwen4exp','backend':'cuda','drafting':'dflash2' if '--draft-model' in args else 'mtp','args':args}; open(out,'w',encoding='utf-8').write(json.dumps(cfg,indent=2))" "%ENGINE%" "%MODEL%" "%TOK_DIR%" "%PROFILE%" "%CTX%" "%RUN_CFG%" %EXTRA%
+if errorlevel 1 exit /b 1
+
+echo [Damask] Starting Qwen4-35B-A3B API server (ctx=%CTX%, RTX 5070 12 GB + Ryzen 9 5900X)...
 python terminal\serve\server.py ^
-    --engine "%ENGINE%" ^
-    --model "%MODEL%" ^
+    --engine strata ^
+    --config "%RUN_CFG%" ^
     --tokenizer "%TOK_DIR%" ^
     --host 127.0.0.1 ^
-    --port 8080 ^
-    --engine-arg=--max-context --engine-arg=%CTX% ^
-    --engine-arg=--expert-profile --engine-arg="%PROFILE%" ^
-    --engine-arg=--conversation-cache-mib --engine-arg=auto ^
-    %EXTRA%
+    --port 8080
