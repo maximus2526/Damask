@@ -49,29 +49,31 @@ Damask
 
 ## Measured performance
 
-Measured on 2026-12-05 on the target machine (RTX 5070 12 GB, Ryzen 9 5900X, 32 GB RAM, Windows 11) with `Qwen4-35B-A3B-UD-IQ4_XS`, started through `win\start-qwen4.ps1 -Choice <preset>`. Requests went to `/v1/chat/completions` with streaming; speed is generated tokens per second after the first token. Prompts were short Python coding tasks with thinking on. "Warm" is three 800-token runs after two warm-up requests; "cold" is the very first request after loading. Generation is greedy unless marked "sampled" (`temperature 1.0`, `top_p 0.95`, `top_k 20`).
+Measured on 2026-12-05 on the target machine (RTX 5070 12 GB, Ryzen 9 5900X, 32 GB RAM, Windows 11) with `Qwen4-35B-A3B-UD-IQ4_XS`, on the build that includes the PLE prefetch and the one-CPU-per-Aside change, started through `win\start-qwen4.ps1 -Choice <preset>` with nothing else loading the disk, RAM or GPU. Requests went to `/v1/chat/completions` with streaming; speed is generated tokens per second after the first token. Prompts were short Python coding tasks with thinking on. "Warm" is three 800-token runs after two warm-up requests; "cold" is the very first request after loading. Generation is greedy unless marked "sampled" (`temperature 1.0`, `top_p 0.95`, `top_k 20`).
 
 | Preset | Context | Load time | Cold, first request | Warm, greedy | Warm, sampled | VRAM in use | Expert cache hit |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `iq4-32k` (built-in MTP) | 32K | 38 s | 88 tok/s | 103–108 tok/s | 99 tok/s | 10.6 GiB | 94–96% |
-| `iq4-df2` (+ DFlash2 drafter) | 32K | 38 s | 39 tok/s | 100–120 tok/s | 141 tok/s | 10.6 GiB | 90–97% |
-| `iq4-64k` | 64K | 38 s | 87 tok/s | 90–111 tok/s | 106 tok/s | 10.6 GiB | 94–96% |
-| `iq4-128k` (BasinKV) | 128K | 40 s | 72 tok/s | 76–88 tok/s | 78 tok/s | 10.6 GiB | 94–97% |
+| `iq4-32k` (built-in MTP) | 32K | 34 s | 43 tok/s | 134–147 tok/s | 146 tok/s | 10.3 GiB | 93–96% |
+| `iq4-df2` (+ DFlash2 drafter) | 32K | 34 s | 41 tok/s | 139–157 tok/s | 159 tok/s | 10.4 GiB | 94–97% |
+| `iq4-64k` | 64K | 31 s | 46 tok/s | 142–146 tok/s | 152 tok/s | 10.4 GiB | 93–97% |
+| `iq4-128k` (BasinKV) | 128K | 43 s | 39 tok/s | 109–116 tok/s | 113 tok/s | 10.3 GiB | 94–97% |
 
-VRAM in use is the whole card as `nvidia-smi` reports it, including about 1.2 GiB taken by the desktop. With the model loaded, 15–20 GB of system RAM stayed free.
+VRAM in use is the whole card as `nvidia-smi` reports it, including about 1.5 GiB taken by the desktop. With the model loaded, 21–23 GB of system RAM stayed free.
 
-In a separate `iq4-df2` session started through `mk12-run.bat`, 400-token runs reached 131–165 tok/s and a complete 1,510-token answer ran at 157 tok/s, so DFlash2 speed depends noticeably on the prompt: expect roughly 100–160 tok/s on code.
+The first request after loading is slow (39–49 tok/s, 9–15 s to the first token) while the expert cache and the n-gram table warm up; the second request already runs at about 100 tok/s and the third at full speed. In a separate check on `iq4-32k` the second and third requests ran at 99 and 132 tok/s with the PLE prefetch on and at 77 and 104 tok/s with `STRATA_PLE_PREFETCH=0` (one run each).
+
+Speed depends on what else the machine is doing. An earlier run of the same matrix on the previous build, while a large download and a `pip install` were running, gave 103–108 tok/s on `iq4-32k` and 76–88 tok/s on `iq4-128k`; under heavier memory pressure a one-prompt 25,665-token generation averaged 90 tok/s. The two runs differ in both the build and the background load, so the difference is not a clean before/after for the code changes.
 
 ### Long prompts
 
 | Preset | Prompt size | Time to first token | Prompt speed | Generation with that prompt in context |
 | --- | --- | --- | --- | --- |
-| `iq4-32k` | 12,843 tokens | 13.3 s | ~960 tok/s | 78 tok/s |
-| `iq4-df2` | 12,843 tokens | 12.3 s | ~1,040 tok/s | 74 tok/s |
-| `iq4-64k` | 46,486 tokens | 34.4 s | ~1,350 tok/s | 80 tok/s |
-| `iq4-128k` | 91,953 tokens | 97.6 s | ~940 tok/s | 60 tok/s |
+| `iq4-32k` | 12,823 tokens | 8.1 s | ~1,580 tok/s | 123 tok/s |
+| `iq4-df2` | 12,823 tokens | 8.4 s | ~1,520 tok/s | 98 tok/s |
+| `iq4-64k` | 46,433 tokens | 21.5 s | ~2,160 tok/s | 134 tok/s |
+| `iq4-128k` | 91,906 tokens | 67.0 s | ~1,370 tok/s | 106 tok/s |
 
-A short request sent right after the long one ran at 86–94 tok/s on the 32K and 64K presets and at 70 tok/s on `iq4-128k`.
+A short request sent right after the long one ran at 134 tok/s on the 32K presets, 106 tok/s on `iq4-64k` and 104 tok/s on `iq4-128k`.
 
 The `UD-Q4_K_XL` presets (`q4-*`) were not measured: that model file was not on the machine.
 
