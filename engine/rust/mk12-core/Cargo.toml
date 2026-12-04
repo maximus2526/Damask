@@ -1,0 +1,17 @@
+[package]
+name = "mk12-core"
+version = "0.1.0"
+edition = "2021"
+description = "MK-12Strata Zen 3 (Ryzen 9 5900X) AVX2/FMA3/ASM hot-path core for Qwen4-35B-A3B"
+
+[lib]
+name = "mk12_core"
+crate-type = ["staticlib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = "none"
