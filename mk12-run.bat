@@ -30,13 +30,21 @@ set MODEL=%~1
 set CTX=%~2
 if "%CTX%"=="" set CTX=32768
 
-:: Shift off first two args to forward any extra flags (--basinkv, --dflash2, --tail-skip 0, etc.)
+:: Shift off first two args; auto-wrap extra engine flags as --engine-arg=...
 set EXTRA=
 shift
 if not "%~1"=="" shift
 :loop_args
 if "%~1"=="" goto done_args
-set EXTRA=!EXTRA! "%~1"
+set "ARG=%~1"
+if /I "!ARG:~0,13!"=="--engine-arg=" (
+    set EXTRA=!EXTRA! "!ARG!"
+) else if /I "!ARG!"=="--engine-arg" (
+    set EXTRA=!EXTRA! --engine-arg "%~2"
+    shift
+) else (
+    set EXTRA=!EXTRA! --engine-arg "!ARG!"
+)
 shift
 goto loop_args
 :done_args
