@@ -86,6 +86,17 @@ As a test, the `iq4-32k` preset got a single prompt asking for a voxel sandbox g
   <img src="docs/img/slide-stats.png" width="266" alt="1,352 lines, 25,665 tokens at 90 tok/s, 4:49 to write, 2:08 fixing its own bugs">
 </p>
 
+### The same test from Pi GUI
+
+A second run went through Pi GUI as an agent with a shorter prompt (a compact castle game, about 600 lines). The model wrote the file with one tool call: 15,588 tokens in 157 s, **101.6 tok/s**, then made one small edit. The game ran on the first try with no errors. The screenshot shows the real session: the hardware and live VRAM on top, the Damask console with the speed of every second on the left, Pi GUI on the right.
+
+<p align="center">
+  <img src="docs/img/pi-gui-run.png" width="900" alt="Damask console showing 15,588 tokens in 157 s at 101.6 tok/s next to Pi GUI, on an RTX 5070 12 GB">
+</p>
+<p align="center">
+  <img src="docs/img/pi-gui-game.jpg" width="640" alt="The castle game written in that Pi GUI session">
+</p>
+
 ## Run it
 
 You need the two GGUF shards of the Unsloth build of `Qwen4-35B-A3B` (`UD-IQ4_XS` or `UD-Q4_K_XL`) in `C:\PolyStrata-data\models\`, `models\` in this folder, or `D:\Models\`. Other locations go in the `DAMASK_QWEN4_IQ4` / `DAMASK_QWEN4_Q4` variables. Shard 2 is found next to shard 1.
