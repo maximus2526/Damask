@@ -2404,6 +2404,12 @@ void usage() {
                  "                         call is >= N is computed asynchronously while the card runs the next layer\n"
                  "                         and merged there (Damask default 4; -1 or off = byte-identical; 0 =\n"
                  "                         defer all CPU misses; STRATA_DEFER_RANK=N overrides)\n"
+                 "  --deterministic        the same request gives the same greedy answer bit for bit: holds the\n"
+                 "                         experts' split still (STRATA_FREEZE_EXPERTS), gives the CPU's experts a\n"
+                 "                         fixed 8 GiB of RAM (--ram-experts-mib 8192; -1 maps them all and reads\n"
+                 "                         far slower on a 32 GB box), and turns off --tail-skip and --defer-rank.\n"
+                 "                         Flags after it still win.  The auto RAM budget it replaces is taken from\n"
+                 "                         the free RAM at load, which moves between runs and moves the answers\n"
                  "  --route-top N          a token's experts from place N+1 on are left out, in VRAM or not, where\n"
                  "                         the host routes (default 0 = none is)\n"
                  "  --skip-weight F        in place of --tail-skip: an expert outside VRAM that every token of a\n"
@@ -2414,8 +2420,9 @@ void usage() {
                  "                         experts on the CPU, and the answers move (default 0 = off)\n"
                  "environment: STRATA_ROUTE_TAIL_SKIP=N  in place of --tail-skip (0 turns it off)\n"
                  "environment: STRATA_FREEZE_EXPERTS=1  hold the split of the routed experts between the card\n"
-                 "                         and the CPU still, so the same request gives the same greedy answer\n"
-                 "                         bit for bit; with guesses on, add --window 1 for a repeat everywhere\n");
+                 "                         and the CPU still.  On its own it does not repeat an answer: the auto\n"
+                 "                         RAM budget (--ram-experts-mib) is taken from the free RAM at load and\n"
+                 "                         moves between runs.  --deterministic sets both\n");
 }
 
 }  // namespace
@@ -2564,6 +2571,19 @@ int main(int argc, char** argv) {
         else if (a == "--defer-rank") {
             const std::string v = val();
             o.defer_rank = (v == "off" || v == "none") ? -1 : std::atoi(v.c_str());
+        }
+        else if (a == "--deterministic") {
+            // The recipe the matrix of 2026-12-05 found (report 01-determinism.md): a frozen split plus a fixed
+            // RAM budget.  The default budget (Options::ram_experts_mib below -1) is what is free at load, and it
+            // moved 4468..6471 MiB between runs; kept_ follows it, so the experts the CPU adds in their own pass
+            // (moe_add) against the card's (moe_sum) moved too, and so did the last bits of the answer.  The
+            // budget is 8 GiB rather than "map them all" (-1): mapped with no pinned copy, Qwen4-35B-A3B reads
+            // 9-17 tokens/s on the 32 GB box (report 01), and this budget read 39-50.  Flags parsed after this
+            // one still win, so a caller can tighten or loosen any part of it.
+            o.freeze_experts = true;
+            o.tail_skip = 0;
+            o.defer_rank = -1;
+            o.ram_experts_mib = 8192;
         }
         else if (a == "--route-top") o.route_top = std::atoi(val());
         else if (a == "--skip-weight") o.skip_weight = (float) std::atof(val());

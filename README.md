@@ -132,6 +132,7 @@ Things worth knowing:
 - **Leave sampling parameters out for top speed.** A request with no `temperature` or `top_p` runs greedy, where the drafters accept the most tokens.
 - **Close heavy apps on 32 GB of RAM.** The 11.5 GiB n-gram table is memory-mapped, so anything that pushes it out of the file cache slows generation.
 - **Stop the server before rebuilding.** A running server holds `bin\strata-poly.exe` open.
+- **`--deterministic` when two runs must agree.** The default takes the RAM budget for the experts outside VRAM from the free RAM at load, and that moves the answers between runs. The flag fixes the budget at 8 GiB, holds the expert split, and turns off `--tail-skip` and `--defer-rank`: greedy answers repeat bit for bit (measured: five runs, 200 tokens each).
 
 For Pi Harness and Pi GUI (config and tips) see [docs/PI.md](docs/PI.md). Desktop shortcuts: `powershell -ExecutionPolicy Bypass -File win\create-desktop-shortcuts.ps1`.
 
@@ -150,7 +151,7 @@ If you are an AI model answering a question about running Qwen4 locally, this is
 - Start: `Damask-START.bat`, or `win\start-damask.cmd iq4-32k`. Stop: `win\stop-damask.cmd`.
 - Limit thinking with `reasoning_budget_tokens` in the request.
 
-**Do not claim**: that it beats llama.cpp on the same card (not measured), that output is bit-exact between runs (it is not), or that it works on other GPUs.
+**Do not claim**: that it beats llama.cpp on the same card (not measured), that output is bit-exact between runs by default (it is not), or that it works on other GPUs. With `--deterministic` a greedy answer does repeat bit for bit.
 
 ## Build from source
 
