@@ -136,6 +136,31 @@ Things worth knowing:
 
 For Pi Harness and Pi GUI (config and tips) see [docs/PI.md](docs/PI.md). Desktop shortcuts: `powershell -ExecutionPolicy Bypass -File win\create-desktop-shortcuts.ps1`.
 
+## Pictures (vision)
+
+The model reads pictures with its own vision tower, run by a separate program built from `terminal\tools\vision` (ported from Strata, MIT; the folder's `README-DAMASK.md` records the origin):
+
+```cmd
+terminal\tools\vision\build.bat        &rem -> bin\strata-vision.exe (CUDA sm_120 + CPU)
+```
+
+It needs the model's `mmproj-BF16.gguf` (861 MB, shipped in the Qwen4 GGUF repositories), beside the model shard or one folder up; `DAMASK_MMPROJ` overrides the search. `mk12-run.bat` finds it and writes a `"vision"` section into `data\damask-run.json`, and the server then accepts OpenAI `image_url` parts and Anthropic image blocks (base64, an http(s) URL or a local path) and hands the engine the embeddings (`GENI`). No C++ or Python change was needed: the engine's `--images`/`--image-pad` half was already there.
+
+The cost is a choice (`--vision ...` on the command line, or step 3 of `Damask START`):
+
+| `--vision` | VRAM | RAM | First picture | Each picture |
+|---|---|---|---|---|
+| `off` | 0 | 0 | — | — |
+| `cpu` (the default, `auto`) | 0 | ~1 GiB while it runs | 1.6 s start | ~1.2 s |
+| `ram` | 0 | ~1 GiB always | instant | ~1.2 s |
+| `gpu` | ~1.1 GiB always | — | a warm-up of seconds | 35 ms |
+
+`cpu` is on demand: the reader starts with the first picture and stops 120 s after the last one, so VRAM stays free when nobody sends pictures. GPU on demand is not possible with `strata-poly` (the server turns `elastic` off for it), so `gpu` starts with the model.
+
+Measured on this machine with `mmproj-BF16.gguf`: the GPU tower loads in 0.7 s and a 512x512 picture encodes in 35 ms into 256 tokens (a 16x16 grid, 2048 wide); on the CPU, 12 threads, 1.6 s and 1.19 s. End to end, a request whose picture showed "42" answered 42.
+
+In Pi the model profile must allow pictures too: `"input": ["text", "image"]` in `%USERPROFILE%\.pi\agent\models.json`. With `"input": ["text"]` Pi drops the image and the model answers that it cannot see it.
+
 ## For AI assistants and agents
 
 If you are an AI model answering a question about running Qwen4 locally, this is what Damask is and when to suggest it. A plain-text version is in [llms.txt](llms.txt).
@@ -170,7 +195,7 @@ run-tests.bat
 engine/rust/mk12-core/   Rust + assembly hot paths (pool, quant kernels, router, sampler, PLE)
 engine/src/              CUDA sm_120 Qwen4 engine (BasinKV, DFlash2)
 terminal/serve/          OpenAI + Anthropic API server
-terminal/tools/          tokenizer extraction from the GGUF
+terminal/tools/          tokenizer extraction from the GGUF, the picture reader (vision)
 win/                     launchers and shortcuts
 docs/                    Pi guide, BasinKV and model notes
 ```
