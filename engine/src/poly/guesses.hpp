@@ -30,9 +30,9 @@ namespace strata::poly {
 // millisecond of the rounds that asked it and of the rounds that did not are compared, and the side that is
 // behind still gets a round now and then, so that it stays measured; its few rounds each count for more, so
 // that both sides remember about as long a stretch of the answer.  How often depends on what the round
-// costs.  The block behind is asked every 8th round: that costs little, and a stretch of text it guesses
+// costs.  The block behind is asked every 4th round: that costs little, and a stretch of text it guesses
 // badly ends.  A round without the block costs the most where the block is far ahead: every 96th when it is
-// more than a tenth ahead, else every 24th.  The block's first rounds are not counted: its windows are short
+// more than a twentieth ahead, else every 32nd.  The block's first rounds are not counted: its windows are short
 // until the policy has seen some.
 struct Gate {
     double tokens[2] = {}, ms[2] = {};   // [asked]: sums that forget

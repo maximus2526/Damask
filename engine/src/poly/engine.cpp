@@ -2550,7 +2550,15 @@ void Engine::resize_card_cache(int mib) {
         while (swap_[(size_t) j].at.load() == Swap::kAsked && !failed()) std::this_thread::yield();
     if (failed()) throw std::runtime_error("expert upload: " + swap_error_);
     if (swap_st_) ck(cudaStreamSynchronize(cs(swap_st_)), "resize");
-    for (int j = 0; j < n_swap_; ++j) swap_[(size_t) j].at.store(Swap::kFree);
+    for (int j = 0; j < n_swap_; ++j) {
+        Swap& s = swap_[(size_t) j];
+        // An upload given up here never arrives: the pool_ slot follow() held for it (from_pool()) is let go, or
+        // nothing could take that slot for another expert again.
+        if (s.from >= 0 && (size_t) s.from < pool_pin_.size() && pool_pin_[(size_t) s.from] > 0)
+            --pool_pin_[(size_t) s.from];
+        s.from = -1;
+        s.at.store(Swap::kFree);
+    }
     std::fill(coming_.begin(), coming_.end(), (uint8_t) 0);
     for (Layer& L : layers_) std::fill(L.slot.begin(), L.slot.end(), nullptr);
     refill_.clear();
@@ -6081,16 +6089,21 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
     }
     int n_host = (int) host.size();
     if (opt_.skip_weight > 0.f) {
+        // As moe(): the scan reads host_e and host_rel of every use, so the kept ones' experts go to a list of
+        // their own and back after it (written in place, a later use was compared with another expert's weight
+        // and an expert a token weighs high was left out for the other tokens).
+        std::vector<int32_t> kept_e;
+        kept_e.reserve((size_t) n_host);
         int kept = 0;
         for (int i = 0; i < n_host; ++i) {
             bool low = true;
             for (int j = 0; j < n_host && low; ++j) low = host_e[(size_t) j] != host_e[(size_t) i] || host_rel[(size_t) j] < opt_.skip_weight;
             if (low) ++stats_.tail_experts;
-            else host_e[(size_t) kept] = host_e[(size_t) i], host_k[(size_t) kept] = host_k[(size_t) i], host[(size_t) kept++] = host[(size_t) i];
+            else kept_e.push_back(host_e[(size_t) i]), host_k[(size_t) kept] = host_k[(size_t) i], host[(size_t) kept++] = host[(size_t) i];
         }
         n_host = kept;
         host.resize((size_t) n_host);
-        host_e.resize((size_t) n_host);
+        host_e = std::move(kept_e);
         host_k.resize((size_t) n_host);
     } else if (opt_.tail_skip > 0) {
         int kept = 0;

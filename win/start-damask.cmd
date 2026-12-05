@@ -25,9 +25,9 @@ goto collect
 :run
 
 rem PowerShell wants -Name, not --name
-set "ARGS=%ARGS:--vision=-Vision%"
-set "ARGS=%ARGS:--force=-Force%"
-set "ARGS=%ARGS:--dryrun=-DryRun%"
+if defined ARGS set "ARGS=%ARGS:--vision=-Vision%"
+if defined ARGS set "ARGS=%ARGS:--force=-Force%"
+if defined ARGS set "ARGS=%ARGS:--dryrun=-DryRun%"
 
 if "%P1:~0,1%"=="-" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HERE%start-qwen4.ps1" %P1% %ARGS%

@@ -376,6 +376,7 @@ public:
     struct Item {
         std::string line;
         std::vector<int32_t> ids;
+        uint64_t stops = 0;   // stop_seq when the line was read: the STOPs that came before it
     };
 
     Lines() : th_([this] { read(); }) { th_.detach(); }
@@ -386,6 +387,7 @@ public:
         Item it = std::move(q_.front());
         q_.pop_front();
         last_ids_ = std::move(it.ids);
+        last_stops_ = it.stops;
         return std::move(it.line);
     }
     /// The next line when there is one.
@@ -395,6 +397,7 @@ public:
         Item it = std::move(q_.front());
         q_.pop_front();
         last_ids_ = std::move(it.ids);
+        last_stops_ = it.stops;
         line = std::move(it.line);
         return true;
     }
@@ -406,6 +409,7 @@ public:
         Item it = std::move(q_.front());
         q_.pop_front();
         last_ids_ = std::move(it.ids);
+        last_stops_ = it.stops;
         line = std::move(it.line);
         return true;
     }
@@ -431,6 +435,12 @@ public:
 
     std::atomic<bool> stop{false};
     std::atomic<uint64_t> stop_seq{0};
+    /// A request begins: the STOPs read before its line are stale, one read after it (while the line waited in the
+    /// queue) is the request's own and stays.  The reader counts a STOP before it sets `stop`, so none is lost here.
+    void begin_request() {
+        stop.store(false);
+        if (stop_seq.load() != last_stops_) stop.store(true);
+    }
 
 private:
     static bool read_line(std::string& out) {
@@ -463,8 +473,8 @@ private:
         while (read_line(l)) {
             quit = quit || l == "QUIT";
             if (l == "STOP") {
+                stop_seq.fetch_add(1);   // counted first: begin_request() reads the count after it clears `stop`
                 stop.store(true);
-                stop_seq.fetch_add(1);
                 continue;
             }
             std::vector<int32_t> ids;
@@ -528,6 +538,7 @@ private:
         push(Item{"QUIT", {}});
     }
     void push(Item it) {
+        it.stops = stop_seq.load();
         { std::lock_guard<std::mutex> l(m_); q_.push_back(std::move(it)); }
         cv_.notify_one();
     }
@@ -536,6 +547,7 @@ private:
     std::condition_variable cv_;
     std::deque<Item> q_;
     std::vector<int32_t> last_ids_;
+    uint64_t last_stops_ = 0;   // the popped line's Item::stops (the popping thread's)
     std::thread th_;
 };
 
@@ -714,7 +726,7 @@ struct Session {
                     r.finish = "cancel";
                     break;
                 }
-                co_done = with_co;
+                co_done = co_done || with_co;   // a later piece of the same prompt has none left to take
                 co_read.clear();
             } else {
                 // A request with nothing to read but its last token (the server's: one that wrote alone and goes on
@@ -1328,6 +1340,16 @@ bool session_file(Session& ss, bool save, const std::string& name, bool batch) {
     return true;
 }
 
+// A BSTOP's or BYIELD's slot: the number the text is, or -1 where it is none ("", "x", "1x"), which atoi() read as
+// slot 0.  Spaces after the number are let be (a line's end).
+static int slot_arg(const char* s) {
+    char* end = nullptr;
+    const long v = std::strtol(s, &end, 10);
+    if (end == s) return -1;
+    while (*end == ' ' || *end == '\r' || *end == '\t') ++end;
+    return *end == '\0' && v >= 0 && v < (1L << 20) ? (int) v : -1;
+}
+
 int serve(Session& ss) {
     Engine& engine = ss.engine;
     std::vector<Slot> slots((size_t) engine.sequences() - 1);
@@ -1529,11 +1551,11 @@ int serve(Session& ss) {
     Clock::time_point piece_t0;
     const std::function<bool(int64_t)> between = [&](int64_t at) {
         for (const std::string& l : lines.take("BSTOP ")) {
-            const int b = std::atoi(l.c_str() + 6);
+            const int b = slot_arg(l.c_str() + 6);
             if (b >= 0 && b < (int) slots.size()) slots[(size_t) b].stop = true;
         }
         int to = -1;
-        for (const std::string& l : lines.take("BYIELD")) to = l.size() > 7 ? std::atoi(l.c_str() + 7) : -1;
+        for (const std::string& l : lines.take("BYIELD")) to = l.size() > 7 ? slot_arg(l.c_str() + 7) : -1;
         if (to >= 0 && to < (int) slots.size() && !slots[(size_t) to].active && (admit < 0 || to == admit) && text &&
             ids_n - at > (long long) engine.max_rows()) {
             gives_to = to;
@@ -1572,7 +1594,7 @@ int serve(Session& ss) {
         // BSTOP <slot>: the slot ends with its next token.  BYIELD: a long read gives way to a shorter one in the
         // other engine only; this one reads it to its end.
         if (line.rfind("BSTOP ", 0) == 0) {
-            const int b = std::atoi(line.c_str() + 6);
+            const int b = slot_arg(line.c_str() + 6);
             if (b >= 0 && b < (int) slots.size()) slots[(size_t) b].stop = true;
             continue;
         }
@@ -1604,7 +1626,7 @@ int serve(Session& ss) {
             if (cr.slot >= 0 && cr.slot < (int) slots.size() && cr.ids.size() >= 3) co_pending.push_back(std::move(cr));
             continue;
         }
-        lines.stop.store(false);   // a STOP that came between requests is stale
+        lines.begin_request();   // a STOP that came between requests is stale
         // BGEN <slot> <max_new> ... reads the prompt and picks its first token as GEN 1 does, then the request goes
         // on in that slot (BADM <slot> 1), or ends there (BADM <slot> 0)
         admit = -1;
@@ -1873,7 +1895,7 @@ int serve(Session& ss) {
             continue;
         }
         const long long n = (long long) ids.size();
-        if (n + max_new > engine.max_context()) {
+        if (max_new > engine.max_context() - n) {
             std::printf("ERR prompt (%lld tokens) + max_new (%lld) exceeds the context (%d)\n", n, max_new,
                         engine.max_context());
             std::fflush(stdout);
@@ -2744,7 +2766,7 @@ int main(int argc, char** argv) {
         int rc = 0;
         if (want_serve) {
             rc = serve(ss);
-        } else if ((long long) ids.size() + max_new > engine.max_context()) {
+        } else if (max_new > engine.max_context() - (long long) ids.size()) {
             throw std::runtime_error("the prompt and --max-new together exceed --max-context");
         } else if (check > 0 && check >= engine.sequences()) {
             // the engine dropped --batch (a model that runs one sequence with these options says why)

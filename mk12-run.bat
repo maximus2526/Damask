@@ -95,7 +95,7 @@ set "TOK_DIR=%DATA_DIR%\tokenizer"
 set "PROFILE=%DATA_DIR%\expert-profile.txt"
 
 :: Extract Qwen4 tiktoken tokenizer from GGUF shard 1 once (writes into %DATA_DIR%\tokenizer\)
-if not exist "%TOK_DIR%\tokenizer.json" (
+if not exist "%TOK_DIR%\vocab.json" (
     echo [MK-12] Extracting Qwen4 tokenizer from GGUF...
     python terminal\tools\strata_tokenizer.py --gguf "%MODEL%" --out "%DATA_DIR%"
     if errorlevel 1 exit /b 1

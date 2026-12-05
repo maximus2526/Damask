@@ -193,10 +193,11 @@ def _selfcheck() -> int:
 
     A = rng.standard_normal((16, 64)).astype(np.float32)
     B = rng.standard_normal((4, 8)).astype(np.float32)
-    w.add_q2_0("blk.0.ffn_gate_exps.weight", A, 64)
+    w.add_q2_0("blk.0.ffn_gate_exps.weight", A, [64, 16])
     w.add_f32("blk.0.ssm_a", B)
 
-    p = pathlib.Path(__file__).resolve().parent.parent / "bench" / "tiny-selftest.gguf"
+    import tempfile
+    p = pathlib.Path(tempfile.mkdtemp(prefix="damask-gguf-")) / "tiny-selftest.gguf"   # (the repo has no bench folder)
     w.write(p)
     print(f"wrote {p.name}  ({p.stat().st_size} B)")
 
