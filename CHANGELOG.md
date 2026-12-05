@@ -2,7 +2,16 @@
 
 All notable changes to **Damask** (built on [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata) specifically for **Qwen4-35B-A3B 4-bit** on an **RTX 5070 12 GB + Ryzen 9 5900X + 32 GB RAM**).
 
-## [v1.1.0] — 2026-12-05
+## [Unreleased]
+
+### Added
+- **`--deterministic`:** a greedy answer repeats bit for bit. The default takes the RAM budget for the experts outside VRAM from the free RAM at load (`Options::ram_experts_mib` below -1, measured 4,468-6,471 MiB between runs); `kept_` follows that budget, so the experts the CPU adds in their own pass (`moe_add`) instead of the card's (`moe_sum`) moved between runs, and so did the last bits of the answer. The flag freezes the split (`STRATA_FREEZE_EXPERTS`), fixes the budget at 8 GiB, and turns off `--tail-skip` and `--defer-rank`. Verified: five runs of 200 tokens, identical; three more with the same recipe before the flag existed. Cost is within the cold-start noise (39-50 tok/s against 26-40 for the default in the same one-shot runs). Mapping every expert instead (`--ram-experts-mib -1`) is also repeatable but read 9-17 tok/s on the 32 GB box, so the flag does not use it. Flags parsed after `--deterministic` still win.
+- `tests/test_engine_determinism.py`: the help text must document the flag, and with `DAMASK_DET_MODEL` set two runs of 64 tokens must be identical (skipped otherwise: the run needs the model and the GPU).
+
+### Fixed
+- `--help` claimed that `STRATA_FREEZE_EXPERTS=1` alone repeated a greedy answer "with guesses on, add --window 1". Three runs of that recipe diverged at tokens 60 and 50: `--window 1` is not the missing piece, the RAM budget is. The text now says so and points at `--deterministic`.
+
+## [v1.1.0] - 2026-12-05
 
 ### Performance
 - **PLE table page-in (`src/ple.rs`, `Qwen4::prepare_ple`):** the 16 random rows a token reads from the 11.52 GiB mmap'd table are now requested from the OS in one `PrefetchVirtualMemory` call (`mk12_ple_prefetch_rows`) before the gather. `prefetcht0` never pages anything in, so a row that was not resident used to cost one synchronous hard fault each, one after another. Measured on the same machine under the same load: **5038 µs → 585 µs per token** with cold rows, 5 µs when they are resident. `STRATA_PLE_PREFETCH=0` switches it off.

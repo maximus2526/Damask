@@ -379,56 +379,52 @@ def test_cuda13_bin_x64_runtime_dll_handling() -> None:
     ), "mk12-run.bat must prepend CUDA 13 bin\\x64 to PATH"
 
 
-def test_start_qwen4_presets_unique_quant_dflash2_and_flags() -> None:
-    """start-qwen4.ps1 must define unique keys, Q4_K_XL & IQ4_XS, DFlash2 auto-detect, and --basinkv/--dflash2."""
+def test_start_qwen4_model_context_vision_wizard() -> None:
+    """start-qwen4.ps1: unique model/context keys, both quant finders, the abliterated build, DFlash2, BasinKV, vision modes."""
     ps1_text = (WIN_DIR / "start-qwen4.ps1").read_text(encoding="utf-8")
     start_cmd_text = (WIN_DIR / "start-damask.cmd").read_text(encoding="utf-8")
+    run_bat = (ROOT / "mk12-run.bat").read_text(encoding="utf-8")
 
-    # Extract all preset hashtable entries: @{ Key = '...'; ... }
-    preset_pattern = re.compile(
-        r"@\{\s*Key\s*=\s*'([^']+)'\s*;\s*Label\s*=\s*'([^']+)'\s*;\s*Model\s*=\s*(\$\w+)\s*;\s*Ctx\s*=\s*(\d+)\s*;\s*Extra\s*=\s*@\(([^)]*)\)\s*\}"
-    )
-    presets = preset_pattern.findall(ps1_text)
-    assert len(presets) >= 9, f"Expected >= 9 presets (including DFlash2), found {len(presets)}"
+    models = re.findall(r"(?m)^    @\{ Key = '([^']+)'; Label = '[^']*'; Path = (\$\w+) \}", ps1_text)
+    assert len(models) >= 3, f"Expected 3 model entries, found {models}"
+    model_keys = [k for k, _ in models]
+    assert len(model_keys) == len(set(model_keys)), f"Duplicate model keys: {model_keys}"
+    assert any(p == "$q4Path" for _, p in models), "No model entry uses $q4Path"
+    assert any(p == "$iq4Path" for _, p in models), "No model entry uses $iq4Path"
+    assert any(p == "$ablPath" for _, p in models), "No uncensored entry uses $ablPath"
 
-    keys = [p[0] for p in presets]
-    assert len(keys) == len(set(keys)), f"Duplicate preset keys found in start-qwen4.ps1: {keys}"
-    assert all(k == k.lower() and k for k in keys), f"Preset keys must be non-empty lowercase: {keys}"
+    contexts = re.findall(r"(?m)^    @\{ Key = '([^']+)'; Label = '[^']*'; Ctx = (\d+); Extra = @\(([^)]*)\) \}", ps1_text)
+    ctx = {k: (int(c), e) for k, c, e in contexts}
+    assert len(ctx) == len(contexts), f"Duplicate context keys: {[c[0] for c in contexts]}"
+    assert {"32k", "64k", "128k"} <= set(ctx), f"Missing contexts: {sorted(ctx)}"
+    assert ctx["32k"][0] == 32768 and ctx["64k"][0] == 65536
+    assert "'--basinkv'" in ctx["128k"][1]
+    assert "df2" not in ctx, "DFlash2 must be added only when the drafter is found"
 
-    by_key = {k: {"label": lbl, "model": mdl, "ctx": int(ctx), "extra": ext} for k, lbl, mdl, ctx, ext in presets}
-
-    # Both Q4_K_XL and IQ4_XS discovery and presets
     assert "Find-Qwen4Shard -QuantTag 'Q4_K_XL' -EnvVar 'DAMASK_QWEN4_Q4'" in ps1_text
-    assert "Find-Qwen4Shard -QuantTag 'IQ4_XS'  -EnvVar 'DAMASK_QWEN4_IQ4'" in ps1_text
-    assert any(v["model"] == "$q4Path" for v in by_key.values()), "No preset uses $q4Path"
-    assert any(v["model"] == "$iq4Path" for v in by_key.values()), "No preset uses $iq4Path"
+    assert "Find-Qwen4Shard -QuantTag 'IQ4_XS' -EnvVar 'DAMASK_QWEN4_IQ4'" in ps1_text
+    assert "-Abliterated" in ps1_text and "$ablPath" in ps1_text
+    assert "function Find-DFlash2" in ps1_text and "DAMASK_DFLASH2" in ps1_text
+    assert "if ($df2Path)" in ps1_text
 
-    # DFlash2 auto-detection and presets
-    assert "function Find-DFlash2" in ps1_text
-    assert "DAMASK_DFLASH2" in ps1_text
-    assert 'Filter "model.safetensors"' in ps1_text
-    assert re.search(r"if\s*\(\$df2Path\)", ps1_text), "DFlash2 presets must be conditionally added when $df2Path is found"
-    for df2_key in ("q4-df2", "iq4-df2"):
-        assert df2_key in by_key, f"Missing DFlash2 preset {df2_key}"
-        assert "'--dflash2', $df2Path" in by_key[df2_key]["extra"]
+    # pictures: mmproj discovery, the reader program and the four modes
+    assert "function Find-Mmproj" in ps1_text and "mmproj" in ps1_text
+    assert "strata-vision.exe" in ps1_text
+    assert "--vision" in ps1_text and "--vision" in run_bat
+    for mode in ("off", "cpu", "ram", "gpu"):
+        assert re.search(rf"'{mode}'", ps1_text), f"vision mode {mode} not offered"
 
-    # BasinKV 128K presets
-    for bkv_key in ("q4-128k", "iq4-128k"):
-        assert bkv_key in by_key, f"Missing BasinKV preset {bkv_key}"
-        assert by_key[bkv_key]["ctx"] == 131072
-        assert "'--basinkv'" in by_key[bkv_key]["extra"]
+    # every preset a batch file documents must name an existing model and context
+    documented = re.findall(r"start-damask\.cmd\s+([a-z0-9]+-[a-z0-9]+)\b", start_cmd_text)
+    assert documented, "Expected documented preset choices in start-damask.cmd"
+    for choice in documented:
+        mk, _, ck = choice.partition("-")
+        assert mk in model_keys, f"start-damask.cmd documents unknown model {mk!r} in {choice!r}"
+        assert ck in ctx or ck == "df2", f"start-damask.cmd documents unknown context {ck!r} in {choice!r}"
 
-    # Verify presets advertised in win/start-damask.cmd actually exist in start-qwen4.ps1
-    documented_choices = re.findall(r"start-damask\.cmd\s+([a-z][a-z0-9-]*)", start_cmd_text)
-    assert documented_choices, "Expected documented preset choices in start-damask.cmd"
-    for choice in documented_choices:
-        assert choice in by_key, f"start-damask.cmd documents unknown choice {choice!r}"
-
-    # Verify start-qwen4.ps1 forwards extra args cleanly to mk12-run.bat
-    assert re.search(
-        r"\$extraArgs\s*=\s*@\s*\(\$pick\.Extra\)\s*\r?\n\s*&\s*\$runBat\s+\$modelPath\s+\$pick\.Ctx\s+@extraArgs",
-        ps1_text,
-    ), "start-qwen4.ps1 must splat @extraArgs into mk12-run.bat"
+    # extras (vision, dflash2, basinkv) reach mk12-run.bat through the splat
+    assert re.search(r"&\s*\$runBat\s+\$modelPath\s+\$context\.Ctx\s+@extraArgs", ps1_text), \
+        "start-qwen4.ps1 must splat @extraArgs into mk12-run.bat"
 
 
 def test_launcher_cross_references_and_server_paths_exist() -> None:
