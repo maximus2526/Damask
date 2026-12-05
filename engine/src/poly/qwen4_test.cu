@@ -575,7 +575,6 @@ void test_gdn_decode_fused(std::mt19937& rng, cudaStream_t st) {
     std::printf("PASS gdn_decode_fused (conv+L2+gates+state+sigmoid+Q8_1+snaps parity)\n");
 }
 
-#if !defined(STRATA_GPU_METAL)
 void test_gr_fused_gemv_and_swiglu(std::mt19937& rng, cudaStream_t st) {
     // 1. SwiGLU clamp + Q8_1 fusion (shared expert & routed experts)
     {
@@ -925,7 +924,6 @@ void test_mul_sigmoid_q8_1(std::mt19937& rng, cudaStream_t st) {
     }
     std::printf("PASS mul_sigmoid_q8_1 (bitwise Q8_1 exact, rows=1/3/8)\n");
 }
-#endif
 
 }  // namespace
 
@@ -940,11 +938,9 @@ int main() {
     test_qsa_kernels(rng);
     test_gdn_sigmoid(rng);
     test_gdn_decode_fused(rng, st);
-#if !defined(STRATA_GPU_METAL)
     test_gr_fused_gemv_and_swiglu(rng, st);
     test_moe_combine_gr_write(rng, st);
     test_mul_sigmoid_q8_1(rng, st);
-#endif
     ck(cudaStreamDestroy(st), "destroy");
     std::printf("ALL poly_qwen4_test checks PASSED\n");
     return 0;

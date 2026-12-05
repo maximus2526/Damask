@@ -16,17 +16,6 @@
 #define strata_cpu_pause() _mm_pause()
 #define strata_store_fence() _mm_sfence()
 #define strata_load_fence() ((void) 0)
-#elif defined(__aarch64__)
-inline void strata_cpu_pause() { __asm__ __volatile__("yield" ::: "memory"); }
-#if defined(__APPLE__)
-inline void strata_store_fence() { __asm__ __volatile__("dmb ishst" ::: "memory"); }
-#define strata_load_fence() ((void) 0)   // the Metal build has never had one
-#else
-inline void strata_store_fence() { __asm__ __volatile__("dmb oshst" ::: "memory"); }
-// After a spin saw a flag the GPU raised, the data the GPU wrote before it must be read after the flag: an ARM core
-// may otherwise load that data early.  `dmb ishld` is the load barrier.
-inline void strata_load_fence() { __asm__ __volatile__("dmb ishld" ::: "memory"); }
-#endif
 #else
 #include <atomic>
 inline void strata_cpu_pause() {}

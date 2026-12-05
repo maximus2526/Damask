@@ -12,13 +12,6 @@
 #else
 #include <cpuid.h>
 #endif
-#elif defined(__aarch64__) || defined(_M_ARM64)
-#define STRATA_QUANT_ARM64 1
-#if defined(__linux__)
-#include <sys/auxv.h>
-#elif defined(__APPLE__)
-#include <sys/sysctl.h>
-#endif
 #endif
 
 namespace strata::quant {
@@ -87,21 +80,6 @@ Caps probe() {
     if (const char* f = std::getenv("STRATA_FORCE_AVX2"); f != nullptr && f[0] == '1') c.avx512_vbmi = false;
     if (cap < 2) c.avx2 = c.bmi2 = false;
     if (cap < 1) c.avx = false;
-#elif defined(STRATA_QUANT_ARM64)
-    c.neon = true;
-#if defined(__linux__)
-    const unsigned long hw = getauxval(AT_HWCAP);
-    c.dotprod = (hw >> 20) & 1;   // HWCAP_ASIMDDP
-    const unsigned long hw2 = getauxval(AT_HWCAP2);
-    c.i8mm = (hw2 >> 13) & 1;     // HWCAP2_I8MM
-#elif defined(__APPLE__)
-    int v = 0;
-    size_t sz = sizeof v;
-    c.dotprod = sysctlbyname("hw.optional.arm.FEAT_DotProd", &v, &sz, nullptr, 0) == 0 && v;
-    v = 0;
-    sz = sizeof v;
-    c.i8mm = sysctlbyname("hw.optional.arm.FEAT_I8MM", &v, &sz, nullptr, 0) == 0 && v;
-#endif
 #endif
     return c;
 }

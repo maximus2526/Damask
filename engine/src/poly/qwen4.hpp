@@ -69,9 +69,7 @@ protected:
     void load_extra(const uint8_t* src, int64_t pos) override;
     void alloc_caches() override;
     void assign_scratch() override;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     bool scratch_layouts() const override { return true; }
-#endif
     int widest() const override;
     int streams() const override { return hc_; }
     void reset_call() override;
@@ -84,12 +82,7 @@ protected:
     void route(int il, const float* logits, int32_t token, int* ids, float* w, float* tmp) const override;
     bool route_card(int il, int n, int32_t* ids, float* w) override;
     bool moe_sum_later(int n) const override {
-#if defined(STRATA_GPU_METAL)
-        (void) n;
-        return false;
-#else
         return whole_rec_ && !bell_ && !rows_of_ && !opt_.dump && n >= 1 && n <= 8;
-#endif
     }
     void moe_shared(const Layer& L, int il, int n) override;
     void block_attend(int64_t pos, int n) override;

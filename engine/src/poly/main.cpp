@@ -2269,10 +2269,6 @@ int check_batch(Engine& engine, const std::vector<int32_t>& ids, int k, long lon
 }
 
 void usage() {
-#if defined(STRATA_GPU_METAL)
-    std::fprintf(stderr, "Metal defaults: optimized expert overlap and compact MMQ (disable: --no-metal-optimize), "
-                         "--metal-memory legacy|balanced (default balanced)\n");
-#endif
     std::fprintf(stderr,
                  "usage: strata-poly --model FILE.gguf (--serve | --tokens ID,ID,... [--max-new N])\n"
                  "  --max-context N        tokens the attention caches hold (Damask default 32768)\n"
@@ -2329,9 +2325,6 @@ void usage() {
                  "  --kv fmt               the K and V attention caches' format: q8_0 (Damask default, half the\n"
                  "                         KV VRAM; auto-switches to fp16 when --basinkv is enabled); fp16 (exact);\n"
                  "                         q4_0 (4-bit KV cache, 47%% smaller Host/PCIe footprint with --kv-resident)\n"
-#if defined(STRATA_GPU_METAL)
-                 "                         Metal default: q8_0 for a compatible Qwen35MoE geometry, else fp16\n"
-#endif
                  "  --expert-swaps N       while an answer is written, up to N experts it keeps using are on their way\n"
                  "                         into VRAM, in place of cached ones it uses less (default 64, Inkling 2: 128;\n"
                  "                         up to 256; 0 = the cache stays as it was loaded)\n"
@@ -2461,7 +2454,6 @@ void on_terminate() {
 int main(int argc, char** argv) {
     std::set_terminate(on_terminate);
     no_power_throttling();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     // The cached experts' warp kernel and 32 of them a launch (native_mmvq_slots_wide()), the HIP build's default,
     // here too unless STRATA_SLOTS_WARP says otherwise: the same bits, and on lab-pro6000 (RTX PRO 6000) Qwen3.6
     // UD-Q3_K_M wrote 380-391 tokens/s where 353-360 with every expert in VRAM, 267-269 where 232-238 held to 12 GB.
@@ -2472,7 +2464,6 @@ int main(int argc, char** argv) {
         setenv("STRATA_SLOTS_WARP", "1", 0);
 #endif
     }
-#endif
     Options o;
     CacheFlags cache;
     Sampling s;
@@ -2493,18 +2484,6 @@ int main(int argc, char** argv) {
         };
         if (a == "--model") o.model = val();
         else if (a == "--serve") want_serve = true;
-#if defined(STRATA_GPU_METAL)
-        else if (a == "--metal-optimize") o.metal_optimize = true;
-        else if (a == "--no-metal-optimize") o.metal_optimize = false;
-        else if (a == "--metal-memory") {
-            const std::string policy = val();
-            if (policy != "legacy" && policy != "balanced") {
-                std::fprintf(stderr, "strata-poly: --metal-memory requires legacy or balanced\n");
-                return 2;
-            }
-            o.metal_balanced = policy == "balanced";
-        }
-#endif
         else if (a == "--max-context") o.max_context = std::atoi(val());
         else if (a == "--threads") o.threads = std::atoi(val());
         else if (a == "--vram-reserve-mib") o.vram_reserve_mib = std::atoi(val());
