@@ -1,27 +1,40 @@
 @echo off
 setlocal
 title Damask: START (Qwen4-35B-A3B)
+rem shift moves %0 too, so the script's own folder is taken before any shift
+for %%I in ("%~f0") do set "HERE=%%~dpI"
 rem Usage:
-rem   start-damask.cmd              -> interactive console menu
-rem   start-damask.cmd q4-32k       -> Qwen4 UD-Q4_K_XL 32K (fast Q8_0 KV)
-rem   start-damask.cmd iq4-32k      -> Qwen4 UD-IQ4_XS  32K (fastest 4-bit)
-rem   start-damask.cmd q4-128k      -> Qwen4 UD-Q4_K_XL 128K (BasinKV)
-rem   start-damask.cmd iq4-128k     -> Qwen4 UD-IQ4_XS  128K (BasinKV)
-rem   start-damask.cmd q4-32k --force
+rem   start-damask.cmd                            interactive wizard (model -> context -> pictures)
+rem   start-damask.cmd iq4-32k                    a preset, no questions
+rem   start-damask.cmd abl-32k --vision gpu       preset + picture reader on the card
+rem   start-damask.cmd iq4-64k -Vision cpu        picture reader on demand, no VRAM
+rem   start-damask.cmd abl-32k -DryRun            print the command, start nothing
+rem   start-damask.cmd iq4-32k --force            skip the GPU guard
+rem
+rem Keys: model q4 | iq4 | abl ; context 32k | 64k | 128k | df2 | exact ;
+rem       vision off | cpu | ram | gpu
 
 set "P1=%~1"
-set "P2=%~2"
 set "ARGS="
-if /I "%P2%"=="--force" set "ARGS=-Force"
-if /I "%P1%"=="--force" (
-  set "ARGS=-Force"
-  set "P1="
-)
+if not "%P1%"=="" shift
+:collect
+if "%~1"=="" goto run
+set "ARGS=%ARGS% %1"
+shift
+goto collect
+:run
 
-if defined P1 (
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-qwen4.ps1" -Choice "%P1%" %ARGS%
+rem PowerShell wants -Name, not --name
+set "ARGS=%ARGS:--vision=-Vision%"
+set "ARGS=%ARGS:--force=-Force%"
+set "ARGS=%ARGS:--dryrun=-DryRun%"
+
+if "%P1:~0,1%"=="-" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%HERE%start-qwen4.ps1" %P1% %ARGS%
+) else if defined P1 (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%HERE%start-qwen4.ps1" -Choice "%P1%" %ARGS%
 ) else (
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-qwen4.ps1" %ARGS%
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%HERE%start-qwen4.ps1" %ARGS%
 )
 
 set "RC=%errorlevel%"

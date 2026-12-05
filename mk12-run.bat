@@ -52,6 +52,17 @@ set "EXTRA="
 :loop_args
 if "%~1"=="" goto done_args
 set "ARG=%~1"
+if /I "!ARG!"=="--vision" (
+    set "VISION=%~2"
+    shift
+    shift
+    goto loop_args
+)
+if /I "!ARG:~0,9!"=="--vision=" (
+    set "VISION=!ARG:~9!"
+    shift
+    goto loop_args
+)
 if /I "!ARG:~0,13!"=="--engine-arg=" (
     set EXTRA=!EXTRA! "!ARG!"
 ) else if /I "!ARG!"=="--engine-arg" (
@@ -90,11 +101,26 @@ if not exist "%TOK_DIR%\tokenizer.json" (
     if errorlevel 1 exit /b 1
 )
 
+:: Pictures: strata-vision (the mmproj reader) is wired into the server when both it and an mmproj file are
+:: present. DAMASK_MMPROJ overrides the search; otherwise mmproj*.gguf beside the model shard or one folder up.
+for %%F in ("%MODEL%") do set "MODEL_DIR=%%~dpF"
+set "VISION_EXE=%ROOT%bin\strata-vision.exe"
+if not defined VISION if defined DAMASK_VISION set "VISION=%DAMASK_VISION%"
+if not defined VISION set "VISION=auto"
+set "MMPROJ=%DAMASK_MMPROJ%"
+if not defined MMPROJ for %%F in ("!MODEL_DIR!mmproj*.gguf") do if not defined MMPROJ set "MMPROJ=%%~fF"
+if not defined MMPROJ for %%F in ("!MODEL_DIR!..\mmproj*.gguf") do if not defined MMPROJ set "MMPROJ=%%~fF"
+if /I not "!VISION!"=="off" if defined MMPROJ if not exist "!VISION_EXE!" (
+    echo [Damask] mmproj found but bin\strata-vision.exe is missing: run terminal\tools\vision\build.bat
+    set "VISION=off"
+)
+
 :: Start OpenAI + Anthropic API server on http://127.0.0.1:8080/v1
 :: Generate run-config JSON for terminal\serve\server.py (--engine strata --config ...)
 set "RUN_CFG=%DATA_DIR%\damask-run.json"
-python -c "import json,sys; exe,model,tok,prof,ctx,out=sys.argv[1:7]; raw=sys.argv[7:]; extra=[a[13:] if a.startswith('--engine-arg=') else a for a in raw if not a=='--engine-arg']; extra=['--draft-model' if x=='--dflash2' else x for x in extra]; args=['--model',model,'--max-context',str(ctx),'--expert-profile',prof,'--conversation-cache-mib','auto']+extra; cfg={'exe':exe,'tokenizer':tok,'model_name':'qwen4-35b-a3b','family':'qwen4','arch':'qwen4exp','backend':'cuda','drafting':'dflash2' if '--draft-model' in args else 'mtp','args':args}; open(out,'w',encoding='utf-8').write(json.dumps(cfg,indent=2))" "%ENGINE%" "%MODEL%" "%TOK_DIR%" "%PROFILE%" "%CTX%" "%RUN_CFG%" %EXTRA%
+python -c "import json,sys,os; exe,model,tok,prof,ctx,out,vex,mm,vm=sys.argv[1:10]; raw=sys.argv[10:]; extra=[a[13:] if a.startswith('--engine-arg=') else a for a in raw if not a=='--engine-arg']; extra=['--draft-model' if x=='--dflash2' else x for x in extra]; args=['--model',model,'--max-context',str(ctx),'--expert-profile',prof,'--conversation-cache-mib','auto']+extra; cfg={'exe':exe,'tokenizer':tok,'model_name':'qwen4-35b-a3b','family':'qwen4','arch':'qwen4exp','backend':'cuda','drafting':'dflash2' if '--draft-model' in args else 'mtp','args':args}; mode=(vm or 'auto').strip().lower(); vis=(mode not in ('off','none')) and os.path.isfile(vex) and bool(mm) and os.path.isfile(mm); cfg.update({'vision':{'exe':vex,'mmproj':mm,'model':model,'gpu':mode=='gpu','elastic':mode in ('cpu','auto')}} if vis else {}); open(out,'w',encoding='utf-8').write(json.dumps(cfg,indent=2))" "%ENGINE%" "%MODEL%" "%TOK_DIR%" "%PROFILE%" "%CTX%" "%RUN_CFG%" "%VISION_EXE%" "%MMPROJ%" "%VISION%" %EXTRA%
 if errorlevel 1 exit /b 1
+if defined MMPROJ if /I not "!VISION!"=="off" echo [Damask] pictures: !VISION! - !MMPROJ!
 
 echo [Damask] Starting Qwen4-35B-A3B API server (ctx=%CTX%, RTX 5070 12 GB + Ryzen 9 5900X)...
 python terminal\serve\server.py ^

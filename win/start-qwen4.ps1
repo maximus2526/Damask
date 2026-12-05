@@ -1,21 +1,31 @@
 param(
     [string]$Choice = '',
-    [switch]$Force
+    [string]$Vision = '',
+    [switch]$Force,
+    [switch]$DryRun
 )
 
-# Damask interactive console launcher for Qwen4-35B-A3B (UD-Q4_K_XL / UD-IQ4_XS).
-# Stops any previous PolyStrata / Damask instance on port 8080, runs optional GPU guard,
-# then starts Qwen4-35B-A3B directly in the console window so live tok/s & VRAM logs are visible.
+# Damask interactive launcher for Qwen4-35B-A3B.
+# Step by step: model -> context -> pictures -> summary, then the console engine starts in this window.
+#
+#   Damask START                         the wizard
+#   start-damask.cmd iq4-32k             a preset, no questions
+#   start-damask.cmd abl-32k --vision gpu
+#   start-damask.cmd iq4-64k -Vision cpu -DryRun   (prints the command only)
+#
+# Keys: model q4 | iq4 | abl ; context 32k | 64k | 128k | df2 | exact ; vision off | cpu | ram | gpu
 $ErrorActionPreference = 'SilentlyContinue'
 
 $Root = Split-Path -Parent $PSScriptRoot
 $Engine = Join-Path $Root 'bin\strata-poly.exe'
+$VisionExe = Join-Path $Root 'bin\strata-vision.exe'
 
 function Find-Qwen4Shard {
-    param([string]$QuantTag, [string]$EnvVar)
-    $envVal = [Environment]::GetEnvironmentVariable($EnvVar)
-    if ($envVal -and (Test-Path $envVal)) { return $envVal }
-
+    param([string]$QuantTag, [string]$EnvVar, [switch]$Abliterated)
+    if ($EnvVar) {
+        $envVal = [Environment]::GetEnvironmentVariable($EnvVar)
+        if ($envVal -and (Test-Path $envVal)) { return $envVal }
+    }
     $searchRoots = @(
         'C:\PolyStrata-data\models',
         (Join-Path $Root 'models'),
@@ -25,8 +35,11 @@ function Find-Qwen4Shard {
     )
     foreach ($dir in $searchRoots) {
         if (-not (Test-Path $dir)) { continue }
+        # Sorted: with two IQ4_XS models under one root the old "first hit" picked whichever the
+        # filesystem returned first, which silently switched models between runs.
         $hit = Get-ChildItem -Path $dir -Recurse -Depth 3 -Filter "*Qwen4*$QuantTag*00001-of-*.gguf" -ErrorAction SilentlyContinue |
-            Select-Object -First 1
+            Where-Object { if ($Abliterated) { $_.Name -match 'abliterated' } else { $_.Name -notmatch 'abliterated' } } |
+            Sort-Object FullName | Select-Object -First 1
         if ($hit) { return $hit.FullName }
     }
     return $null
@@ -34,8 +47,7 @@ function Find-Qwen4Shard {
 
 function Find-DFlash2 {
     if ($env:DAMASK_DFLASH2 -and (Test-Path $env:DAMASK_DFLASH2)) { return $env:DAMASK_DFLASH2 }
-    $searchRoots = @('C:\PolyStrata-data\models', (Join-Path $Root 'models'), 'D:\Models')
-    foreach ($dir in $searchRoots) {
+    foreach ($dir in @('C:\PolyStrata-data\models', (Join-Path $Root 'models'), 'D:\Models')) {
         if (-not (Test-Path $dir)) { continue }
         $hit = Get-ChildItem -Path $dir -Recurse -Depth 3 -Filter "model.safetensors" -ErrorAction SilentlyContinue |
             Where-Object { $_.DirectoryName -match 'dflash2|qwen4' } | Select-Object -First 1
@@ -44,72 +56,185 @@ function Find-DFlash2 {
     return $null
 }
 
-$q4Path  = Find-Qwen4Shard -QuantTag 'Q4_K_XL' -EnvVar 'DAMASK_QWEN4_Q4'
-$iq4Path = Find-Qwen4Shard -QuantTag 'IQ4_XS'  -EnvVar 'DAMASK_QWEN4_IQ4'
-$df2Path = Find-DFlash2
-
-$presets = @(
-    @{ Key = 'q4-32k';    Label = 'Qwen4 UD-Q4_K_XL   32k   (default, fast Q8_0 KV + MTP)';     Model = $q4Path;  Ctx = 32768;  Extra = @() },
-    @{ Key = 'iq4-32k';   Label = 'Qwen4 UD-IQ4_XS    32k   (fastest 4-bit on 12 GB VRAM)';     Model = $iq4Path; Ctx = 32768;  Extra = @() },
-    @{ Key = 'q4-64k';    Label = 'Qwen4 UD-Q4_K_XL   64k   (Q8_0 KV, Pi coding sessions)';     Model = $q4Path;  Ctx = 65536;  Extra = @() },
-    @{ Key = 'iq4-64k';   Label = 'Qwen4 UD-IQ4_XS    64k   (Q8_0 KV, Pi coding sessions)';     Model = $iq4Path; Ctx = 65536;  Extra = @() },
-    @{ Key = 'q4-128k';   Label = 'Qwen4 UD-Q4_K_XL  128k   (BasinKV sparse KV offload)';       Model = $q4Path;  Ctx = 131072; Extra = @('--basinkv') },
-    @{ Key = 'iq4-128k';  Label = 'Qwen4 UD-IQ4_XS   128k   (BasinKV sparse KV offload)';       Model = $iq4Path; Ctx = 131072; Extra = @('--basinkv') },
-    @{ Key = 'q4-exact';  Label = 'Qwen4 UD-Q4_K_XL   32k   (bit-exact: no tail-skip/defer)';   Model = $q4Path;  Ctx = 32768;  Extra = @('--tail-skip','0','--defer-rank','off') }
-)
-
-if ($df2Path) {
-    $presets += @{ Key = 'q4-df2';  Label = 'Qwen4 UD-Q4_K_XL   32k   (+ DFlash2 drafter)'; Model = $q4Path;  Ctx = 32768; Extra = @('--dflash2', $df2Path) }
-    $presets += @{ Key = 'iq4-df2'; Label = 'Qwen4 UD-IQ4_XS    32k   (+ DFlash2 drafter)'; Model = $iq4Path; Ctx = 32768; Extra = @('--dflash2', $df2Path) }
+function Find-Mmproj([string]$modelPath) {
+    if ($env:DAMASK_MMPROJ -and (Test-Path $env:DAMASK_MMPROJ)) { return $env:DAMASK_MMPROJ }
+    if (-not $modelPath) { return $null }
+    $dir = Split-Path $modelPath -Parent
+    foreach ($d in @($dir, (Split-Path $dir -Parent))) {
+        $hit = Get-ChildItem -Path $d -Filter 'mmproj*.gguf' -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+        if ($hit) { return $hit.FullName }
+    }
+    return $null
 }
 
-function Show-Menu {
+function Read-Choice {
+    param([string]$Title, [string[]]$Items, [int]$Default, [switch]$AllowBack)
+    Write-Host ''
+    Write-Host "  $Title" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $color = if ($i + 1 -eq $Default) { 'White' } else { 'Gray' }
+        Write-Host ("   {0}) {1}" -f ($i + 1), $Items[$i]) -ForegroundColor $color
+    }
+    if ($AllowBack) { Write-Host '   b) back' -ForegroundColor DarkYellow }
+    Write-Host '   0) cancel' -ForegroundColor Yellow
+    while ($true) {
+        $answer = Read-Host ("  Choice (Enter = {0})" -f $Default)
+        if ([string]::IsNullOrWhiteSpace($answer)) { return $Default }
+        if ($answer -eq '0') { return 0 }
+        if ($AllowBack -and $answer -ieq 'b') { return -1 }
+        $n = 0
+        if ([int]::TryParse($answer, [ref]$n) -and $n -ge 1 -and $n -le $Items.Count) { return $n }
+        Write-Host '  wrong number' -ForegroundColor Red
+    }
+}
+
+function Show-Header {
     Write-Host ''
     Write-Host '  ==============================================================' -ForegroundColor DarkCyan
     Write-Host '   Damask  [Qwen4-35B-A3B | RTX 5070 sm_120 | Ryzen 9 5900X]' -ForegroundColor Cyan
     Write-Host '  ==============================================================' -ForegroundColor DarkCyan
-    Write-Host ("   UD-Q4_K_XL : " + $(if ($q4Path)  { $q4Path }  else { '(not found - set DAMASK_QWEN4_Q4 or drop in C:\PolyStrata-data\models)' })) -ForegroundColor DarkGray
-    Write-Host ("   UD-IQ4_XS  : " + $(if ($iq4Path) { $iq4Path } else { '(not found - set DAMASK_QWEN4_IQ4 or drop in C:\PolyStrata-data\models)' })) -ForegroundColor DarkGray
-    if ($df2Path) { Write-Host ("   DFlash2    : " + $df2Path) -ForegroundColor DarkGray }
-    Write-Host ''
-    for ($i = 0; $i -lt $presets.Count; $i++) {
-        $p = $presets[$i]
-        $color = if ($p.Model) { 'White' } else { 'DarkGray' }
-        Write-Host ("   {0}) {1}" -f ($i + 1), $p.Label) -ForegroundColor $color
-    }
-    Write-Host '   0) cancel' -ForegroundColor Yellow
-    Write-Host ''
 }
+
+# ---- what the machine has -------------------------------------------------
+$q4Path = Find-Qwen4Shard -QuantTag 'Q4_K_XL' -EnvVar 'DAMASK_QWEN4_Q4'
+$iq4Path = Find-Qwen4Shard -QuantTag 'IQ4_XS' -EnvVar 'DAMASK_QWEN4_IQ4'
+$ablPath = Find-Qwen4Shard -QuantTag 'IQ4_XS' -Abliterated
+$df2Path = Find-DFlash2
+
+$models = @(
+    @{ Key = 'iq4'; Label = 'Qwen4-35B-A3B  UD-IQ4_XS       (stock, 19.1 GB, fastest 4-bit)'; Path = $iq4Path },
+    @{ Key = 'q4'; Label = 'Qwen4-35B-A3B  UD-Q4_K_XL      (stock, 21.4 GB, a bit better)'; Path = $q4Path },
+    @{ Key = 'abl'; Label = 'Qwen4-35B-A3B  Uncensored      (abliterated UD-IQ4_XS, 19.1 GB)'; Path = $ablPath }
+)
+
+$contexts = @(
+    @{ Key = '32k'; Label = '32K   (32768, fast: Q8_0 KV, the Pi default)'; Ctx = 32768; Extra = @() },
+    @{ Key = '64k'; Label = '64K   (65536, longer Pi sessions)'; Ctx = 65536; Extra = @() },
+    @{ Key = '128k'; Label = '128K  (131072, BasinKV sparse KV offload)'; Ctx = 131072; Extra = @('--basinkv') }
+)
+if ($df2Path) { $contexts += @{ Key = 'df2'; Label = '32K + DFlash2 drafter (fastest on code)'; Ctx = 32768; Extra = @('--dflash2', $df2Path) } }
+$contexts += @{ Key = 'exact'; Label = '32K bit-exact (no tail-skip, no defer)'; Ctx = 32768; Extra = @('--tail-skip', '0', '--defer-rank', 'off') }
+
+$model = $null
+$context = $null
+$visionMode = ''
 
 if (-not (Test-Path $Engine)) {
     Write-Host "  [ERROR] $Engine not found. Run mk12-build.bat first." -ForegroundColor Red
     exit 1
 }
 
-$pick = $null
+# ---- non-interactive: a preset key ----------------------------------------
 if ($Choice) {
-    $pick = $presets | Where-Object { $_.Key -eq $Choice.ToLower() } | Select-Object -First 1
-} else {
-    Show-Menu
-    $defaultIdx = if ($q4Path) { 1 } elseif ($iq4Path) { 2 } else { 1 }
-    $answer = Read-Host "  Number (Enter = $defaultIdx)"
-    if ($answer -eq '0') { Write-Host '  cancelled'; exit 0 }
-    $index = if ([string]::IsNullOrWhiteSpace($answer)) { $defaultIdx } else { [int]$answer }
-    if ($index -lt 1 -or $index -gt $presets.Count) { Write-Host '  wrong number' -ForegroundColor Red; exit 1 }
-    $pick = $presets[$index - 1]
+    $cut = $Choice.LastIndexOf('-')
+    if ($cut -lt 1) { Write-Host "  unknown choice: $Choice (use iq4-32k, abl-64k, q4-df2, ...)" -ForegroundColor Red; exit 1 }
+    $mk = $Choice.Substring(0, $cut).ToLower()
+    $ck = $Choice.Substring($cut + 1).ToLower()
+    $model = $models | Where-Object { $_.Key -eq $mk } | Select-Object -First 1
+    $context = $contexts | Where-Object { $_.Key -eq $ck } | Select-Object -First 1
+    if (-not $model) { Write-Host "  unknown model '$mk' (q4, iq4, abl)" -ForegroundColor Red; exit 1 }
+    if (-not $context) { Write-Host "  unknown context '$ck' (32k, 64k, 128k, df2, exact)" -ForegroundColor Red; exit 1 }
+    $visionMode = if ($Vision) { $Vision.ToLower() } elseif ($env:DAMASK_VISION) { $env:DAMASK_VISION.ToLower() } else { 'auto' }
 }
 
-if (-not $pick) { Write-Host "  unknown choice: $Choice" -ForegroundColor Red; exit 1 }
+# ---- interactive: model -> context -> pictures -> summary -----------------
+if (-not $Choice) {
+    $step = 1
+    while ($true) {
+        if ($step -eq 1) {
+            Show-Header
+            $items = @()
+            $default = 1
+            for ($i = 0; $i -lt $models.Count; $i++) {
+                $m = $models[$i]
+                if ($m.Path) {
+                    $items += $m.Label
+                    if ($m.Key -eq 'iq4') { $default = $i + 1 }
+                } else {
+                    $items += $m.Label + '   [not found]'
+                }
+            }
+            Write-Host ''
+            Write-Host ('   models under C:\PolyStrata-data\models') -ForegroundColor DarkGray
+            $pick = Read-Choice -Title 'Step 1/3  Model' -Items $items -Default $default
+            if ($pick -eq 0) { Write-Host '  cancelled' -ForegroundColor Yellow; exit 0 }
+            $model = $models[$pick - 1]
+            $step = 2
+        } elseif ($step -eq 2) {
+            $items = @($contexts | ForEach-Object { $_.Label })
+            $pick = Read-Choice -Title ('Step 2/3  Context   [' + $model.Key + ']') -Items $items -Default 1 -AllowBack
+            if ($pick -eq 0) { Write-Host '  cancelled' -ForegroundColor Yellow; exit 0 }
+            if ($pick -eq -1) { $step = 1; continue }
+            $context = $contexts[$pick - 1]
+            $step = 3
+        } elseif ($step -eq 3) {
+            $mmproj = Find-Mmproj $model.Path
+            if ($mmproj -and (Test-Path $VisionExe)) {
+                $items = @(
+                    'off   - no picture reader (the engine uses no VRAM for it)',
+                    'cpu   - on demand: starts with the first picture, stops after 120 s idle, 0 VRAM, ~1.2 s a picture',
+                    'ram   - always in RAM: 0 VRAM, ~1 GiB RAM, no start delay, ~1.2 s a picture',
+                    'gpu   - always on the card: ~1.1 GiB VRAM, ~35 ms a picture'
+                )
+                Write-Host ''
+                Write-Host ('   mmproj: ' + $mmproj) -ForegroundColor DarkGray
+                $pick = Read-Choice -Title 'Step 3/3  Pictures (vision)' -Items $items -Default 2 -AllowBack
+                if ($pick -eq 0) { Write-Host '  cancelled' -ForegroundColor Yellow; exit 0 }
+                if ($pick -eq -1) { $step = 2; continue }
+                $visionMode = @('off', 'cpu', 'ram', 'gpu')[$pick - 1]
+            } else {
+                $visionMode = 'off'
+                Write-Host ''
+                if (-not $mmproj) { Write-Host '  pictures: no mmproj*.gguf beside the model or one folder up' -ForegroundColor DarkGray }
+                if (-not (Test-Path $VisionExe)) { Write-Host '  pictures: bin\strata-vision.exe is missing (terminal\tools\vision\build.bat)' -ForegroundColor DarkGray }
+                Write-Host '  pictures: off' -ForegroundColor DarkGray
+            }
+            $step = 4
+        } else {
+            $extra = @($context.Extra)
+            if ($visionMode -and $visionMode -ne 'auto') { $extra += @('--vision', $visionMode) }
+            $label = if ($visionMode) { $visionMode } else { 'off' }
+            Write-Host ''
+            Write-Host '  --------------------------------------------------------------' -ForegroundColor DarkCyan
+            Write-Host ('   model    : ' + $model.Label) -ForegroundColor White
+            Write-Host ('   path     : ' + $model.Path) -ForegroundColor DarkGray
+            Write-Host ('   context  : ' + $context.Label) -ForegroundColor White
+            Write-Host ('   pictures : ' + $label) -ForegroundColor White
+            Write-Host ('   command  : mk12-run.bat <model> ' + $context.Ctx + ' ' + ($extra -join ' ')) -ForegroundColor DarkGray
+            Write-Host '  --------------------------------------------------------------' -ForegroundColor DarkCyan
+            $go = Read-Host '  Enter = start, b = back, 0 = cancel'
+            if ($go -eq '0') { Write-Host '  cancelled' -ForegroundColor Yellow; exit 0 }
+            if ($go -ieq 'b') { $step = 3; continue }
+            break
+        }
+    }
+}
 
-$modelPath = $pick.Model
+# ---- model file check / manual path --------------------------------------
+$modelPath = $model.Path
 if (-not $modelPath -or -not (Test-Path $modelPath)) {
+    if ($Choice) {
+        Write-Host ''
+        Write-Host ('  [ERROR] ' + $model.Label + ' is not downloaded here.') -ForegroundColor Red
+        Write-Host '          Set DAMASK_QWEN4_Q4 / DAMASK_QWEN4_IQ4, or drop the shard into C:\PolyStrata-data\models.' -ForegroundColor DarkGray
+        exit 1
+    }
     Write-Host ''
-    Write-Host '  Model shard 1 not found automatically.' -ForegroundColor Yellow
+    Write-Host ('  Model shard 1 for "' + $model.Label + '" not found automatically.') -ForegroundColor Yellow
     $modelPath = (Read-Host '  Paste full path to Qwen4-35B-A3B-...-00001-of-00002.gguf').Trim('"')
     if (-not $modelPath -or -not (Test-Path $modelPath)) {
         Write-Host "  [ERROR] File not found: $modelPath" -ForegroundColor Red
         exit 1
     }
+}
+
+$extraArgs = @($context.Extra)
+if ($visionMode -and $visionMode -ne 'auto') { $extraArgs += @('--vision', $visionMode) }
+
+if ($DryRun) {
+    Write-Host ''
+    Write-Host ('  DRY RUN: mk12-run.bat "' + $modelPath + '" ' + $context.Ctx + ' ' + ($extraArgs -join ' ')) -ForegroundColor Yellow
+    exit 0
 }
 
 Write-Host ''
@@ -129,12 +254,13 @@ if (Test-Path $guardScript) {
     if ($LASTEXITCODE -ne 0) { exit 1 }
 }
 
-Write-Host ("  Starting in console: " + $pick.Label) -ForegroundColor Green
-Write-Host ("  API endpoint       : http://127.0.0.1:8080/v1  (Pi GUI / OpenAI / Anthropic)") -ForegroundColor Cyan
+Write-Host ('  Starting in console: ' + $model.Label) -ForegroundColor Green
+Write-Host ('  Context            : ' + $context.Label) -ForegroundColor Green
+Write-Host ('  Pictures           : ' + $(if ($visionMode) { $visionMode } else { 'off' })) -ForegroundColor Green
+Write-Host '  API endpoint       : http://127.0.0.1:8080/v1  (Pi GUI / OpenAI / Anthropic)' -ForegroundColor Cyan
 Write-Host ''
 
 # Run directly in THIS console window so live tok/s, VRAM hit-rate & Pi requests stay visible
 $runBat = Join-Path $Root 'mk12-run.bat'
-$extraArgs = @($pick.Extra)
-& $runBat $modelPath $pick.Ctx @extraArgs
+& $runBat $modelPath $context.Ctx @extraArgs
 exit $LASTEXITCODE
