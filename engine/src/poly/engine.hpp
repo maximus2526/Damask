@@ -8,7 +8,7 @@
 // gemma4.hpp) that reads the model's shape, loads a layer's weights and composes a layer from the kernels;
 // Engine::open() picks it by the file's general.architecture.
 //
-// On several cards (Options::layer_split) each card has an engine of its own for a run of the layers, with their
+// On several cards (split_; no command-line option sets it up in this build) each card has an engine of its own for a run of the layers, with their
 // weights, caches, state and expert cache, and the last one has the output and the draft block.  The first one is
 // the one the caller holds: it runs its layers, hands the rows of the residual on to the next one through host
 // memory, and the next one goes on from them.
@@ -135,9 +135,6 @@ struct Options {
     int expert_gpu = -1;          ///< Inkling 2: a second CUDA device (this process's number) for the routed experts
                                   ///< the first card has no room for (--expert-gpu, expert_card.hpp); -1: none
     int expert_gpu_reserve_mib = -1;   ///< VRAM that card keeps free beside them (--expert-gpu-reserve-mib); -1: 512
-    std::string layer_split;      ///< the layers across the CUDA devices this process sees, in their order: "auto"
-                                  ///< (by each card's free VRAM) or the first layer of each later card ("20,30");
-                                  ///< empty, or one device: the current card alone
     int batch = 0;                ///< sequences beside the first, each with a state and caches of its own (bind(),
                                   ///< step()); 0: one sequence
     bool batch_mtp = false;       ///< step() takes a guess beside each sequence's token (steps_guesses())
@@ -1490,6 +1487,8 @@ protected:
     std::vector<PoolRead> pool_reads_;   ///< pool_take()'s experts to read into their slots now
     void pool_take(const Layer& L, int il, CpuExpert* host, int n);
     void pool_read(const Layer& L, PoolRead& r);
+    bool pool_start_reads(const Layer& L, int il, const CpuExpert* host, int n, uint8_t* late);
+    void pool_wait(const Layer& L, int il, const CpuExpert& x);
     void pool_fill();
     int first_moe_layer() const;
     // The prompt's own uses of each expert since trim() (moe_rows()), and its rows: after a long one, the answer's

@@ -5536,6 +5536,44 @@ void Engine::pool_take(const Layer& L, int il, CpuExpert* host, int n) {
     }
 }
 
+// pool_take()'s reads (pool_reads_) handed to the read threads, and which of host[0..n) are still being read: those
+// cpu_experts() computes last, waiting for each with pool_wait().  False when none is.
+bool Engine::pool_start_reads(const Layer& L, int il, const CpuExpert* host, int n, uint8_t* late) {
+    for (const PoolRead& r : pool_reads_) pool_queue(L, r.e, r.s, true);
+    pool_reads_.clear();
+    bool any = false;
+    for (int i = 0; i < n; ++i) {
+        const size_t v = pool_ ? pool_slot_of(il, host[i].gate) : SIZE_MAX;
+        late[i] = v != SIZE_MAX && pool_state_[v].load(std::memory_order_acquire) != 0;
+        any = any || late[i];
+    }
+    return any;
+}
+
+// Until expert x's pool slot is read.  A read that failed is made once more by one of the waiting threads, then
+// through the mapping.
+void Engine::pool_wait(const Layer& L, int il, const CpuExpert& x) {
+    const size_t v = pool_slot_of(il, x.gate);
+    if (v == SIZE_MAX) return;
+    uint8_t st;
+    while ((st = pool_state_[v].load(std::memory_order_acquire)) != 0) {
+        if (st == 2 && pool_state_[v].compare_exchange_strong(st, 3)) {
+            const size_t w = (size_t) pool_who_[v], e = w % (size_t) n_expert_;
+            PoolRead r{e, (int32_t) v, false};
+            pool_read(L, r);
+            if (!r.ok) {
+                uint8_t* p = pool_at(v);
+                std::memcpy(p, L.exp_gate + e * L.gu_stride, L.gu_bytes);
+                std::memcpy(p + L.gu_bytes, L.exp_up + e * L.u_stride, L.u_bytes);
+                std::memcpy(p + L.gu2(), L.exp_down + e * L.d_bytes, L.d_bytes);
+            }
+            pool_state_[v].store(0, std::memory_order_release);
+            break;
+        }
+        if (!pool_help()) std::this_thread::yield();
+    }
+}
+
 // Expert e of layer il's bytes in its pool_ slot, or nullptr: none, or still being read.
 const uint8_t* Engine::pool_has(int il, int e) const {
     const int32_t v = pool_ ? pool_of_[(size_t) il * n_expert_ + (size_t) e] : -1;
@@ -5847,34 +5885,8 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
         // The experts still being read (missed now, or read ahead and not there yet) are computed last, by
         // cpu_experts(), and the others meanwhile: read before them, a call's reads held its whole CPU part up.
         uint8_t late[kCpuRows * kMaxUsed];
-        bool any_late = false;
-        for (const PoolRead& r : pool_reads_) pool_queue(L, r.e, r.s, true);
-        for (int i = 0; i < n_host && pool_; ++i) {
-            const size_t v = pool_slot_of(il, host[i].gate);
-            late[i] = v != SIZE_MAX && pool_state_[v].load(std::memory_order_acquire) != 0;
-            any_late = any_late || late[i];
-        }
-        // A read that failed is made once more by one of the waiting threads, then through the mapping.
-        const std::function<void(int)> wait = [&](int j) {
-            const size_t v = pool_slot_of(il, host[j].gate);
-            uint8_t st;
-            while ((st = pool_state_[v].load(std::memory_order_acquire)) != 0) {
-                if (st == 2 && pool_state_[v].compare_exchange_strong(st, 3)) {
-                    const size_t x = (size_t) pool_who_[v], e = x % (size_t) n_expert_;
-                    PoolRead r{e, (int32_t) v, false};
-                    pool_read(L, r);
-                    if (!r.ok) {
-                        uint8_t* p = pool_at(v);
-                        std::memcpy(p, L.exp_gate + e * L.gu_stride, L.gu_bytes);
-                        std::memcpy(p + L.gu_bytes, L.exp_up + e * L.u_stride, L.u_bytes);
-                        std::memcpy(p + L.gu2(), L.exp_down + e * L.d_bytes, L.d_bytes);
-                    }
-                    pool_state_[v].store(0, std::memory_order_release);
-                    break;
-                }
-                if (!pool_help()) std::this_thread::yield();
-            }
-        };
+        const bool any_late = pool_start_reads(L, il, host, n_host, late);
+        const std::function<void(int)> wait = [&](int j) { pool_wait(L, il, host[j]); };
         // The launches go on a thread of their own: as a task of the CPU's first products, every one of those waited
         // for them.  `first` moves the buffers to the other half's rows while it runs, so this call's are taken now.
         const float* x = h_x_ + (size_t) at * e_row;
@@ -6506,7 +6518,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
 
 bool Engine::bell_on(int n) const {
     return (n == 1 || (ecard_ && n >= 1 && n <= kCpuRows)) && n * n_used_ <= kBellJobs && h_bell_ && !all_cached() &&
-           !card_far_ && (!pool_ || ecard_) && !split_ && !block_pass_ && !opt_.dump;
+           !card_far_ && !split_ && !block_pass_ && !opt_.dump;
 }
 
 // card_moe(1)'s test without its side effects: the doorbell, the card's slot table, no --expert-gpu.  Not with
@@ -6612,9 +6624,16 @@ void Engine::bell_job_defer(uint32_t seq) {
         CpuExpert imm[kBellJobs];
         for (int j = 0; j < n_imm; ++j) fill_job(j, imm[j]);
         const Clock::time_point t0 = Clock::now();
-        if (pool_) pool_take(L, il, imm, n_imm);
+        uint8_t late[kBellJobs];
+        bool any_late = false;
+        if (pool_) {
+            pool_take(L, il, imm, n_imm);
+            any_late = pool_start_reads(L, il, imm, n_imm, late);
+        }
+        const std::function<void(int)> wait = [&](int j) { pool_wait(L, il, imm[j]); };
         cpu_experts(*workers_, imm, n_imm, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_,
-                    hx, clamp_exp_[(size_t) il], gelu_, h_cpu_, nullptr, nullptr, nullptr, situ_beta_, situ_lb_);
+                    hx, clamp_exp_[(size_t) il], gelu_, h_cpu_, nullptr, any_late ? late : nullptr, &wait, situ_beta_,
+                    situ_lb_);
         stats_.cpu_ms += ms_since(t0);
         stats_.cpu_experts += n_imm;
         stats_.gpu_experts -= n_imm;
@@ -6626,10 +6645,16 @@ void Engine::bell_job_defer(uint32_t seq) {
         CpuExpert def[kBellJobs];
         for (int j = 0; j < n_def; ++j) fill_job(n_imm + j, def[j]);
         const Clock::time_point t1 = Clock::now();
-        if (pool_) pool_take(L, il, def, n_def);
+        uint8_t late[kBellJobs];
+        bool any_late = false;
+        if (pool_) {
+            pool_take(L, il, def, n_def);
+            any_late = pool_start_reads(L, il, def, n_def, late);
+        }
+        const std::function<void(int)> wait = [&](int j) { pool_wait(L, il, def[j]); };
         cpu_experts(*workers_, def, n_def, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_,
-                    hx, clamp_exp_[(size_t) il], gelu_, h_cpu_def_[seq & 1u], nullptr, nullptr, nullptr, situ_beta_,
-                    situ_lb_);
+                    hx, clamp_exp_[(size_t) il], gelu_, h_cpu_def_[seq & 1u], nullptr, any_late ? late : nullptr,
+                    &wait, situ_beta_, situ_lb_);
         stats_.cpu_ms += ms_since(t1);
         stats_.cpu_experts += n_def;
         stats_.gpu_experts -= n_def;
@@ -6672,9 +6697,16 @@ bool Engine::bell_job(uint32_t seq) {
         ecard_->start(L, il, h_x_, rows, card2, n_far, clamp_exp_[(size_t) il], gelu_, situ_beta_, situ_lb_);
     const Clock::time_point t0 = Clock::now();
     if (n_host > 0) {
-        if (pool_) pool_take(L, il, host, n_host);
+        uint8_t late[kBellJobs];
+        bool any_late = false;
+        if (pool_) {
+            pool_take(L, il, host, n_host);
+            any_late = pool_start_reads(L, il, host, n_host, late);
+        }
+        const std::function<void(int)> wait = [&](int j) { pool_wait(L, il, host[j]); };
         cpu_experts(*workers_, host, n_host, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_,
-                    h_x_, clamp_exp_[(size_t) il], gelu_, h_cpu_, nullptr, nullptr, nullptr, situ_beta_, situ_lb_);
+                    h_x_, clamp_exp_[(size_t) il], gelu_, h_cpu_, nullptr, any_late ? late : nullptr, &wait,
+                    situ_beta_, situ_lb_);
         stats_.cpu_ms += ms_since(t0);
         stats_.cpu_experts += n_host;
         stats_.gpu_experts -= n_host;   // run() counted every pick of the token as the card's

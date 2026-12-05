@@ -70,7 +70,8 @@ Qwen4::~Qwen4() {
     df2_.reset();
     basinkv_.reset();
     if (ple_stream_) cudaStreamSynchronize(cs(ple_stream_));
-    if (ev_ple_) cudaEventDestroy((cudaEvent_t) ev_ple_);
+    for (void* e : ev_ple_bufs_)
+        if (e) cudaEventDestroy((cudaEvent_t) e);
     if (ple_stream_) cudaStreamDestroy(cs(ple_stream_));
     if (kv_stream_) cudaStreamSynchronize(cs(kv_stream_));
     for (int i = 0; i < 2; ++i) {
@@ -635,13 +636,17 @@ void Qwen4::alloc_caches() {
         ple_ring_.assign((size_t) (opt_.batch + 1), {});
         for (auto& rg : ple_ring_) rg.fill(ple_eos_);
         ple_idx_.resize((size_t) rows_ * (size_t) ple_n_heads_);
-        h_ple_emb_ = (float*) hmalloc((size_t) rows_ * (size_t) ple_dim_ * sizeof(float), "pinned PLE embeddings");
+        for (int i = 0; i < 2; ++i) {
+            h_ple_bufs_[i] = (float*) hmalloc((size_t) rows_ * (size_t) ple_dim_ * sizeof(float), "pinned PLE embeddings");
+            cudaEvent_t pev = nullptr;
+            ck(cudaEventCreateWithFlags(&pev, cudaEventDisableTiming), "ev_ple");
+            ev_ple_bufs_[i] = pev;
+        }
+        h_ple_emb_ = h_ple_bufs_[0];
+        ev_ple_ = ev_ple_bufs_[0];
         cudaStream_t pst = nullptr;
         ck(cudaStreamCreateWithFlags(&pst, cudaStreamNonBlocking), "ple_stream");
         ple_stream_ = pst;
-        cudaEvent_t pev = nullptr;
-        ck(cudaEventCreateWithFlags(&pev, cudaEventDisableTiming), "ev_ple");
-        ev_ple_ = pev;
         start_ple_warmer();
     }
 
@@ -946,9 +951,13 @@ void Qwen4::gr_read_after_write(const GrWeights& w, float* r_io, const float* bl
 
 void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool direct_metal) {
     if (!has_ple_ || !runs(ple_layer_) || n <= 0) return;
-    if (ple_inflight_) {
+    // This step's buffer is the one the step before last copied from: wait only for that copy, long done by now.
+    ple_par_ ^= 1;
+    h_ple_emb_ = h_ple_bufs_[ple_par_];
+    ev_ple_ = ev_ple_bufs_[ple_par_];
+    if (ple_busy_[ple_par_]) {
         ck(cudaEventSynchronize((cudaEvent_t) ev_ple_), "ple sync");
-        ple_inflight_ = false;
+        ple_busy_[ple_par_] = false;
     }
     const Clock::time_point ple_t0 = Clock::now();   // Stats::ple_ms: the host's own work for the rows
 
@@ -1039,17 +1048,17 @@ void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool di
     if (n < kStageRows) {
         copy2(h_ple_emb_, ple_emb_, n * ple_dim_, nullptr, nullptr, 0, st_);
         ck(cudaEventRecord((cudaEvent_t) ev_ple_, cs(st_)), "ev_ple");
-        ple_inflight_ = true;
+        ple_busy_[ple_par_] = true;
         ple_wait_needed_ = false;
     } else if (async_stream && ple_stream_) {
         ck(cudaMemcpyAsync(ple_emb_, h_ple_emb_, bytes, cudaMemcpyHostToDevice, cs(ple_stream_)), "ple h2d");
         ck(cudaEventRecord((cudaEvent_t) ev_ple_, cs(ple_stream_)), "ev_ple");
-        ple_inflight_ = true;
+        ple_busy_[ple_par_] = true;
         ple_wait_needed_ = true;
     } else {
         ck(cudaMemcpyAsync(ple_emb_, h_ple_emb_, bytes, cudaMemcpyHostToDevice, cs(st_)), "ple h2d");
         ck(cudaEventRecord((cudaEvent_t) ev_ple_, cs(st_)), "ev_ple");
-        ple_inflight_ = true;
+        ple_busy_[ple_par_] = true;
         ple_wait_needed_ = false;
     }
 }
@@ -1864,6 +1873,14 @@ void Qwen4::on_after_keep(int64_t new_pos) {
     if (!basinkv_ || !draft_ || (int) blocks_.size() <= n_layer_) return;
     const int bl = blocks_[(size_t) n_layer_].basin_layer;
     if (bl >= 0) basinkv_->truncate_layer(bl, (int32_t) new_pos, st_);
+}
+
+bool Qwen4::bells() const {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_QWEN4_BELL");
+        return v && v[0] == '1';
+    }();
+    return on;
 }
 
 bool Qwen4::can_record(int n) const {
