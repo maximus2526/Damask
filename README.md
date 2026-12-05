@@ -12,6 +12,8 @@ Damask is a local inference engine for one model and one machine: the 4-bit `Qwe
 
 The other rows in the first chart are public reports from different hardware, not a controlled comparison.
 
+▶ **[Watch the 48-second video](docs/video/damask-reel.mp4)** (speed, how it works, and a game written from one prompt).
+
 ## How it gets there
 
 - **Only the hot experts live in VRAM.** The model file is about 32 GB; the engine keeps the most used MoE experts on the card (93–97% cache hits, 10.4 GiB in use) and runs the rest on the CPU.
