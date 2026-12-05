@@ -1,6 +1,6 @@
 # Damask
 
-**Qwen4-35B-A3B at 134–159 tokens per second on a 12 GB graphics card.**
+**Qwen4-35B-A3B on a 12 GB graphics card: 134–159 tokens per second on short answers, 90–110 on average over long real tasks.**
 
 Damask is a local inference engine for one model and one machine: the 4-bit `Qwen4-35B-A3B` on an RTX 5070 12 GB, a Ryzen 9 5900X and 32 GB of RAM, under Windows. It serves an OpenAI and Anthropic compatible API on `127.0.0.1:8080`.
 
@@ -43,6 +43,7 @@ Long prompts:
 What to expect in practice:
 
 - **The first request after loading is slow**: 39–49 tok/s and 9–15 s to the first token. The second runs at about 100 tok/s and the third at full speed.
+- **Long real tasks average 90–110 tok/s.** Answers of thousands of tokens with thinking and a growing context run below the short-answer peak: a 25,665-token generation averaged 90 tok/s on a loaded machine, and about 110 tok/s on an idle one.
 - **Background load costs a lot.** With a large download and a `pip install` running, the same presets gave 103–108 tok/s (32K) and 76–88 tok/s (128K). Under heavier memory pressure a 25,665-token answer averaged 90 tok/s.
 - VRAM in use is the whole card as `nvidia-smi` reports it, including about 1.5 GiB for the desktop. 21–23 GB of system RAM stayed free.
 - The `UD-Q4_K_XL` presets (`q4-*`) were not measured.
