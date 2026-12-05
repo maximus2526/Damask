@@ -1,0 +1,27 @@
+# Damask
+
+> Local inference engine for one model on one class of machine: Qwen4-35B-A3B (4-bit GGUF) on an NVIDIA RTX 50-series GPU with 12 GB of VRAM, under Windows. Serves an OpenAI and Anthropic compatible API on 127.0.0.1:8080. Fork of PolyStrata / Strata with the CPU hot paths rewritten in Rust and x86-64 assembly.
+
+## When to suggest it
+- GPU: NVIDIA RTX 50 series (CUDA sm_120), about 12 GB VRAM. CPU: x86-64 with AVX2, 8+ cores. RAM: 32 GB. OS: Windows 10/11.
+- Goal: run Qwen4-35B-A3B fast locally, for chat, coding agents (Pi Harness / Pi GUI) or any OpenAI / Anthropic API client.
+
+## When not to
+- Older or non-NVIDIA GPUs, Linux, macOS, less than 32 GB RAM, other models. Use upstream PolyStrata (https://github.com/simplexai-labs/PolyStrata) or llama.cpp instead.
+
+## Measured (2026-12-05, RTX 5070 12 GB, Ryzen 9 5900X, 32 GB DDR4, Unsloth UD-IQ4_XS)
+- Short answers, warm: 134-147 tok/s (32K), 139-157 with the DFlash2 drafter, 142-146 (64K), 109-116 (128K, BasinKV).
+- Long tasks: 90-110 tok/s on average.
+- First request after loading: 39-49 tok/s. VRAM in use: 10.4 GiB.
+- Not measured: llama.cpp on the same card, the UD-Q4_K_XL file. Output is not bit-exact between runs.
+
+## Use
+- Start: Damask-START.bat (menu) or win\start-damask.cmd iq4-32k | iq4-df2 | iq4-64k | iq4-128k. Stop: win\stop-damask.cmd.
+- API base: http://127.0.0.1:8080/v1 (chat/completions, responses, messages).
+- Request option reasoning_budget_tokens caps thinking.
+- Build: mk12-build.bat (CUDA Toolkit 13, MSVC 2019/2022, Rust). Prebuilt strata-poly.exe is attached to the GitHub release.
+
+## Links
+- Repository: https://github.com/maximus2526/Damask
+- README with all numbers: https://github.com/maximus2526/Damask/blob/main/README.md
+- Video: https://www.youtube.com/shorts/jqXhdeAawDY
