@@ -2,7 +2,7 @@
 
 All notable changes to **Damask** (built on [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata) specifically for **Qwen4-35B-A3B 4-bit** on an **RTX 5070 12 GB + Ryzen 9 5900X + 32 GB RAM**).
 
-## [Unreleased] — performance and review pass (`perf/rust-asm-hotpaths`)
+## [v1.1.0] — 2026-12-05
 
 ### Performance
 - **PLE table page-in (`src/ple.rs`, `Qwen4::prepare_ple`):** the 16 random rows a token reads from the 11.52 GiB mmap'd table are now requested from the OS in one `PrefetchVirtualMemory` call (`mk12_ple_prefetch_rows`) before the gather. `prefetcht0` never pages anything in, so a row that was not resident used to cost one synchronous hard fault each, one after another. Measured on the same machine under the same load: **5038 µs → 585 µs per token** with cold rows, 5 µs when they are resident. `STRATA_PLE_PREFETCH=0` switches it off.
