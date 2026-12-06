@@ -1,8 +1,13 @@
-# Changelog — Damask
+# Changelog — Damask Engine
 
-All notable changes to **Damask** (built on [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata) specifically for **Qwen4-35B-A3B 4-bit** on an **RTX 5070 12 GB + Ryzen 9 5900X + 32 GB RAM**).
+All notable changes to **Damask Engine** (built on [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata) specifically for **Qwen4-35B-A3B 4-bit** on an **RTX 5070 12 GB + Ryzen 9 5900X + 32 GB RAM**).
+
 
 ## [Unreleased]
+
+### Changed
+
+- Renamed to **Damask Engine** (was Damask), so the engine and its desktop agent, Damask Harness, are told apart. Launchers, environment variables and file names stay the same.
 
 ### Added
 - **`--deterministic`:** a greedy answer repeats bit for bit. The default takes the RAM budget for the experts outside VRAM from the free RAM at load (`Options::ram_experts_mib` below -1, measured 4,468-6,471 MiB between runs); `kept_` follows that budget, so the experts the CPU adds in their own pass (`moe_add`) instead of the card's (`moe_sum`) moved between runs, and so did the last bits of the answer. The flag freezes the split (`STRATA_FREEZE_EXPERTS`), fixes the budget at 8 GiB, and turns off `--tail-skip` and `--defer-rank`. Verified: five runs of 200 tokens, identical; three more with the same recipe before the flag existed. Cost is within the cold-start noise (39-50 tok/s against 26-40 for the default in the same one-shot runs). Mapping every expert instead (`--ram-experts-mib -1`) is also repeatable but read 9-17 tok/s on the 32 GB box, so the flag does not use it. Flags parsed after `--deterministic` still win.

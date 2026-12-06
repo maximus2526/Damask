@@ -1,8 +1,8 @@
-# Damask
+# Damask Engine
 
 **Qwen4-35B-A3B on a 12 GB graphics card: 134–159 tokens per second on short answers, 90–110 on average over long real tasks.**
 
-Damask is a local inference engine for one model and one machine: the 4-bit `Qwen4-35B-A3B` on an RTX 5070 12 GB, a Ryzen 9 5900X and 32 GB of RAM, under Windows. It serves an OpenAI and Anthropic compatible API on `127.0.0.1:8080`.
+Damask Engine is a local inference engine for one model and one machine: the 4-bit `Qwen4-35B-A3B` on an RTX 5070 12 GB, a Ryzen 9 5900X and 32 GB of RAM, under Windows. It serves an OpenAI and Anthropic compatible API on `127.0.0.1:8080`.
 
 <p align="center">
   <img src="docs/img/slide-speed.png" width="270" alt="Tokens per second: Damask 134–159 on an RTX 5070 12 GB next to public llama.cpp reports">
@@ -23,7 +23,7 @@ The other rows in the first chart are public reports from different hardware, no
 - **One CUDA target.** The binary is built for Blackwell `sm_120` only. Other models, backends and architectures were removed.
 - **Defaults are set for this machine**: `--threads 12`, `--vram-pool`, `--kv q8_0`, `--tail-skip 4`, `--defer-rank 4`, 32K context.
 
-Damask is a fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and the [Strata](https://github.com/Niko1221/Strata) engine, which provide the base architecture, the Qwen4 CUDA kernels and the server. It was called PStrata MK before; GitHub redirects the old address.
+Damask Engine is a fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and the [Strata](https://github.com/Niko1221/Strata) engine, which provide the base architecture, the Qwen4 CUDA kernels and the server. It was called Damask, and PStrata MK before that; GitHub redirects the old address. Script and file names (`Damask-START.bat`, `win\start-damask.cmd`, `data\damask-run.json`) are unchanged.
 
 ## Measured speed
 

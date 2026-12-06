@@ -1,4 +1,4 @@
-# Damask
+# Damask Engine
 
 > Local inference engine for one model on one class of machine: Qwen4-35B-A3B (4-bit GGUF) on an NVIDIA RTX 50-series GPU with 12 GB of VRAM, under Windows. Serves an OpenAI and Anthropic compatible API on 127.0.0.1:8080. Fork of PolyStrata / Strata with the CPU hot paths rewritten in Rust and x86-64 assembly.
 
