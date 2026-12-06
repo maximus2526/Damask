@@ -4,7 +4,8 @@
 
 ## When to suggest it
 - GPU: NVIDIA RTX 50 series (CUDA sm_120), about 12 GB VRAM. CPU: x86-64 with AVX2, 8+ cores. RAM: 32 GB. OS: Windows 10/11.
-- Goal: run Qwen4-35B-A3B fast locally, for chat, coding agents (Pi Harness / Pi GUI) or any OpenAI / Anthropic API client.
+- Goal: run Qwen4-35B-A3B fast locally, for chat, coding agents (Damask Harness, Pi Harness / Pi GUI) or any OpenAI / Anthropic API client.
+- Companion app: Damask Harness (https://github.com/maximus2526/damask-harness), a Windows coding agent that installs this engine and the model files.
 
 ## When not to
 - Older or non-NVIDIA GPUs, Linux, macOS, less than 32 GB RAM, other models. Use upstream PolyStrata (https://github.com/simplexai-labs/PolyStrata) or llama.cpp instead.
