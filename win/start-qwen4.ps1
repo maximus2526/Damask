@@ -38,7 +38,7 @@ function Find-Qwen4Shard {
         # Sorted: with two IQ4_XS models under one root the old "first hit" picked whichever the
         # filesystem returned first, which silently switched models between runs.
         $hit = Get-ChildItem -Path $dir -Recurse -Depth 3 -Filter "*Qwen4*$QuantTag*00001-of-*.gguf" -ErrorAction SilentlyContinue |
-            Where-Object { if ($Abliterated) { $_.Name -match 'abliterated' } else { $_.Name -notmatch 'abliterated' } } |
+            Where-Object { if ($Abliterated) { $_.Name -match 'abliterated|uncensored' } else { $_.Name -notmatch 'abliterated|uncensored' } } |
             Sort-Object FullName | Select-Object -First 1
         if ($hit) { return $hit.FullName }
     }

@@ -67,7 +67,7 @@ Unsloth publishes `Qwen4-35B-A3B` as GGUF in several quantizations. Every one is
 | `UD-Q6_K_XL` | 52.2 GB | 26.4 GB | 21.8 GB | 40 GB | does not fit 32 GB of RAM |
 | `UD-Q8_K_XL` | 62.3 GB | 34.2 GB | 21.8 GB | 48 GB | does not fit 32 GB of RAM |
 
-Sizes are from the upstream PolyStrata notes in [docs/models/qwen4.md](docs/models/qwen4.md).
+Sizes are from the upstream PolyStrata notes in [docs/models/qwen4.md](docs/models/qwen4.md). Every model, variant (stock, uncensored) and add-on the engine runs is listed in [docs/MODELS.md](docs/MODELS.md).
 
 **Why `UD-IQ4_XS`.** It is the smallest 4-bit file, so it is the best trade on this machine: 4-bit quality, 4 GB fewer expert weights than `UD-Q4_K_XL`, and it fits in 32 GB of RAM next to the PLE table. On a 12 GB card only the most used part of its 17.5 GB of experts fits in VRAM (they answer 93–97% of lookups); the rest are computed on the CPU, and that CPU part is what limits the speed.
 
