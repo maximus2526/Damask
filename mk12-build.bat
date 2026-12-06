@@ -3,7 +3,7 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 echo ============================================================================
-echo  MK-12Strata Builder  [Qwen4-35B-A3B  ^|  RTX 5070 sm_120  ^|  Ryzen 9 5900X]
+echo  MK-12Strata Builder  [Qwen4-35B-A3B  ^|  RTX 30/40/50  ^|  AVX2 x86-64-v3]
 echo ============================================================================
 
 :: 0. Load MSVC x64 developer environment (CUDA 13.0 officially supports VS 2022 & VS 2019;
@@ -70,9 +70,12 @@ if errorlevel 1 (
 for /f "tokens=*" %%v in ('nvcc --version ^| findstr /C:"release "') do set "NVCC_VER=%%v"
 echo [INFO] !NVCC_VER!
 
-:: 3. Configure & build strata-poly.exe for sm_120 only
+:: 3. Configure & build strata-poly.exe for RTX 30/40/50.  MK12_CUDA_ARCHS=120 builds for RTX 50 only (faster).
+rem win\tune-damask.ps1 writes this PC's card there; MK12_CUDA_ARCHS set by hand wins
+if not defined MK12_CUDA_ARCHS if exist "data\damask-tuned.cmd" call "data\damask-tuned.cmd"
+if not defined MK12_CUDA_ARCHS set "MK12_CUDA_ARCHS=86-real;89-real;120"
 echo.
-echo [2/3] Configuring CMake (CUDA 13 sm_120 only + Zen 3 AVX2 + mk12_core)...
+echo [2/3] Configuring CMake (CUDA 13, GPU archs !MK12_CUDA_ARCHS! + x86-64-v3 AVX2 + mk12_core)...
 set "GEN_ARG="
 where ninja >nul 2>&1
 if not errorlevel 1 set "GEN_ARG=-G Ninja"
@@ -84,7 +87,7 @@ if not exist "!CUDA_PATH!\bin\nvcc.exe" (
 
 cmake -S engine -B engine\build !GEN_ARG! ^
     -DCMAKE_BUILD_TYPE=Release ^
-    -DCMAKE_CUDA_ARCHITECTURES=120 ^
+    "-DCMAKE_CUDA_ARCHITECTURES=!MK12_CUDA_ARCHS!" ^
     -DCMAKE_CUDA_COMPILER="!NVCC_EXE!" ^
     -DCMAKE_CUDA_FLAGS="-allow-unsupported-compiler" ^
     -DSTRATA_BUILD_TESTS=OFF

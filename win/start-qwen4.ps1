@@ -91,7 +91,7 @@ function Read-Choice {
 function Show-Header {
     Write-Host ''
     Write-Host '  ==============================================================' -ForegroundColor DarkCyan
-    Write-Host '   Damask  [Qwen4-35B-A3B | RTX 5070 sm_120 | Ryzen 9 5900X]' -ForegroundColor Cyan
+    Write-Host '   Damask  [Qwen4-35B-A3B | RTX 30/40/50 | AVX2 CPU]' -ForegroundColor Cyan
     Write-Host '  ==============================================================' -ForegroundColor DarkCyan
 }
 

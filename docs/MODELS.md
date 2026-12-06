@@ -5,6 +5,16 @@ Damask runs **one model architecture: Qwen4-35B-A3B** (GGUF `general.architectur
 `MK-12Strata runs Qwen4-35B-A3B ('qwen4exp') exclusively`. Support for other models, backends and platforms
 was removed to keep the engine small and tuned for one machine (RTX 5070 12 GB, Ryzen 9 5900X, 32 GB RAM).
 
+## Hardware
+
+| Part | Needs | Notes |
+| --- | --- | --- |
+| GPU | NVIDIA RTX 30 (sm_86), RTX 40 (sm_89) or RTX 50 (sm_120); CUDA driver for CUDA 13 | Measured on an RTX 5070 only. The Blackwell FP4 kernels run on RTX 50 only, and the older cards take the generic paths. `MK12_CUDA_ARCHS=120 mk12-build.bat` builds for RTX 50 only (faster). No AMD, Intel or Apple GPUs. |
+| CPU | x86-64 with AVX2, FMA3, F16C and BMI2 (x86-64-v3): Intel Haswell (2013) / AMD Zen (2017) or newer | The engine refuses to start without it. Tuned on a Ryzen 9 5900X. No AVX-512 path, no ARM. |
+| VRAM | 12 GB measured; less should load with fewer experts in VRAM (not tested) | At load, as many experts go to VRAM as fit after the KV cache. More VRAM means fewer experts on the CPU, so it runs faster. |
+| RAM | 32 GB for UD-IQ4_XS | The experts outside VRAM are kept in RAM as far as free memory allows (`--ram-experts-mib`). The rest are read from disk, which is slow. |
+| OS | Windows 10/11 | Launchers and the build are .bat/.ps1. |
+
 ## Qwen4-35B-A3B quantizations
 
 Every Qwen4 GGUF is two files: the model and the PLE n-gram table (memory-mapped from disk).

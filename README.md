@@ -99,6 +99,15 @@ A second run went through Pi GUI as an agent with a shorter prompt (a compact ca
 
 ## Run it
 
+> [!TIP]
+> **Not on an RTX 5070 / Ryzen 9 5900X? Tune Damask for your PC first: optional, but it gives the best experience.**
+> Damask runs with its defaults on any RTX 30/40/50 card and AVX2 CPU. These two steps fit it to your hardware:
+>
+> - **Script:** `powershell -ExecutionPolicy Bypass -File win\tune-damask.ps1` detects the GPU, CPU, RAM and disk and
+>   writes `data\damask-tuned.cmd`, which `mk12-build.bat` (builds for your card only) and the launchers read.
+> - **AI agent:** paste the prompt from [docs/SETUP-PROMPT.md](docs/SETUP-PROMPT.md) into Claude Code, Codex or a similar
+>   agent opened in this folder. It checks the tools, builds, measures a few settings on your PC and keeps the fastest.
+
 You need the two GGUF shards of the Unsloth build of `Qwen4-35B-A3B` (`UD-IQ4_XS` or `UD-Q4_K_XL`) in `C:\PolyStrata-data\models\`, `models\` in this folder, or `D:\Models\`. Other locations go in the `DAMASK_QWEN4_IQ4` / `DAMASK_QWEN4_Q4` variables. Shard 2 is found next to shard 1.
 
 ```cmd

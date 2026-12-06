@@ -33,9 +33,14 @@ if not exist "%MODEL%" (
     exit /b 1
 )
 
+:: win\tune-damask.ps1 writes this PC's settings here: DAMASK_CTX (the default context) and DAMASK_EXTRA (engine
+:: flags, before the ones given here, which win).
+if exist "%ROOT%data\damask-tuned.cmd" call "%ROOT%data\damask-tuned.cmd"
+
 :: The context is optional: the second argument is taken as it only when it is a number, so
 :: "mk12-run.bat model.gguf --basinkv" keeps the default and passes --basinkv to the engine.
 set "CTX=32768"
+if defined DAMASK_CTX set "CTX=!DAMASK_CTX!"
 set "CTX_ARG=%~2"
 shift
 if defined CTX_ARG (
@@ -49,6 +54,7 @@ if defined CTX_ARG (
 
 :: Auto-wrap the remaining engine flags as --engine-arg ...
 set "EXTRA="
+if defined DAMASK_EXTRA for %%A in (!DAMASK_EXTRA!) do set EXTRA=!EXTRA! --engine-arg "%%~A"
 :loop_args
 if "%~1"=="" goto done_args
 set "ARG=%~1"
@@ -122,7 +128,7 @@ python -c "import json,sys,os; exe,model,tok,prof,ctx,out,vex,mm,vm=sys.argv[1:1
 if errorlevel 1 exit /b 1
 if defined MMPROJ if /I not "!VISION!"=="off" echo [Damask] pictures: !VISION! - !MMPROJ!
 
-echo [Damask] Starting Qwen4-35B-A3B API server (ctx=%CTX%, RTX 5070 12 GB + Ryzen 9 5900X)...
+echo [Damask] Starting Qwen4-35B-A3B API server (ctx=%CTX%)...
 python terminal\serve\server.py ^
     --engine strata ^
     --config "%RUN_CFG%" ^

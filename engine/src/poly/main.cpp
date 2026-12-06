@@ -11,6 +11,7 @@
 #include "strata/core/conversation_file.hpp"
 #include "strata/core/conversation_memory.hpp"
 #include "strata/mk12_core.h"
+#include "strata/quant/isa.hpp"
 #include "strata/quant/tmac.hpp"
 #include "strata/spec/draft_policy.hpp"
 #include "strata/spec/suffix_drafter.hpp"
@@ -2476,6 +2477,14 @@ void on_terminate() {
 
 int main(int argc, char** argv) {
     std::set_terminate(on_terminate);
+    // The whole build is AVX2 (/arch:AVX2, Rust x86-64-v3): on an older CPU it would end with an illegal instruction
+    // and no word of why.  STRATA_FORCE_ISA (tests that cap the probes) skips this.
+    if (const char* f = std::getenv("STRATA_FORCE_ISA"); (f == nullptr || *f == 0) &&
+                                                         !(strata::quant::caps().avx2 && strata::quant::caps().bmi2)) {
+        std::fprintf(stderr, "strata-poly: this CPU has no AVX2/FMA/F16C/BMI2 (x86-64-v3), which the CPU experts need: "
+                             "an Intel Haswell (2013) or AMD Zen (2017) or newer\n");
+        return 2;
+    }
     no_power_throttling();
     // The cached experts' warp kernel and 32 of them a launch (native_mmvq_slots_wide()), the HIP build's default,
     // here too unless STRATA_SLOTS_WARP says otherwise: the same bits, and on lab-pro6000 (RTX PRO 6000) Qwen3.6
