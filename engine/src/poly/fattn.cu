@@ -5,9 +5,9 @@
 // launch, from fattn_mma_d256.cuh.  Both builds compile this file with --use_fast_math, as llama.cpp's kernels are.
 #include "fattn.hpp"
 
-#if !defined(GGML_USE_HIP) && !defined(STRATA_POLY_OWN)
+#if !defined(STRATA_POLY_OWN)
 #include "fattn_mma.cuh"
-#elif !defined(GGML_USE_HIP)   // STRATA_POLY_OWN: no llama.cpp headers; the decode kernels below are this project's own
+#else
 #include "fattn_mma_d256.cuh"
 #define WARP_SIZE 32
 #endif
@@ -19,7 +19,6 @@
 
 namespace strata::poly {
 
-#if !defined(GGML_USE_HIP)
 namespace {
 
 constexpr int kD = 256, kCols = 64;
@@ -689,31 +688,5 @@ bool fdec_f16(const float* q, const uint16_t* keys, const uint16_t* vals, int64_
                                  scale, scratch, scratch_floats, stream, whole, ml_out);
 }
 
-#else
-
-bool fattn_fits(int, int, int, int, size_t) { return false; }
-
-bool fdec_fits(int, int, int, int, size_t) { return false; }
-
-bool fdec_q8(const float*, Kvq8, Kvq8, int64_t, int, const long long*, int, float*, int, int, int, float, float*, size_t,
-             void*, bool, float*) {
-    return false;
-}
-
-bool fdec_f16(const float*, const uint16_t*, const uint16_t*, int64_t, int, const long long*, int, float*, int, int, int,
-              float, float*, size_t, void*, bool, float*) {
-    return false;
-}
-
-bool fattn_q8(const float*, Kvq8, Kvq8, int64_t, int, float*, int, int, int, float, float*, size_t, void*) {
-    return false;
-}
-
-bool fattn_f16(const float*, const uint16_t*, const uint16_t*, int64_t, int, float*, int, int, int, float, float*,
-               size_t, void*) {
-    return false;
-}
-
-#endif
 
 }  // namespace strata::poly

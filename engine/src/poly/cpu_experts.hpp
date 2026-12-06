@@ -95,6 +95,9 @@ CpuDotX4 cpu_dot_x4(int type);
 /// u_type is up's type: gate's in every file but the few that quantize the two apart.
 /// `late`, when given, marks the experts whose weights are still being read: their products come after the others',
 /// and `wait(j)` is called before experts[j]'s are read.  The sums are as without them.
+/// STRATA_CPU_DETAIL=1: a line on where cpu_experts()'s time went over the run, per token; "" when off.
+std::string cpu_experts_detail(long long tokens);
+
 void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, int gu_type, int u_type, int d_type,
                  int n_embd, int n_ff, const float* x, float limit, bool gelu, float* out,
                  const std::function<void()>* meanwhile = nullptr, const uint8_t* late = nullptr,

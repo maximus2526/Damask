@@ -1,6 +1,8 @@
 [build]
-# Hard-tuned for AMD Ryzen 9 5900X (Zen 3: AVX2, FMA3, F16C, BMI1/2, 64MB L3 across 2x6-core CCDs).
+# x86-64-v3 (AVX2, FMA3, F16C, BMI1/2, LZCNT, MOVBE): any Intel Haswell or AMD Zen and newer.  It was znver3, which
+# also lets the compiler use AMD-only instructions (SSE4a, CLZERO) that an Intel CPU does not have.  Tuned on a
+# Ryzen 9 5900X; the hot loops are inline asm and do not change with this.
 rustflags = [
-    "-C", "target-cpu=znver3",
+    "-C", "target-cpu=x86-64-v3",
     "-C", "target-feature=+avx2,+fma,+f16c,+bmi1,+bmi2,+lzcnt,+popcnt",
 ]

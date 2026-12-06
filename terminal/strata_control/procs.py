@@ -323,7 +323,10 @@ def end_one(record: dict, *, grace: float = 8.0, settle: float = 10.0, say=None)
             _signal_verified(record, signal.SIGKILL)
     else:
         if is_same(pid, record["token"], record["cmd"]):
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)      # one PID, verified just above
+            try:
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=15)   # one PID, verified just above
+            except subprocess.TimeoutExpired:
+                pass
     started = time.monotonic()
     deadline = started + settle
     told = 0

@@ -52,11 +52,7 @@ __host__ __device__ constexpr bool i8m_raw_type(int t) { return i8m_raw_bytes(t)
 // (HIP: 256, 8 waves, for every tile: i8m_wmma below.  RX 9070 XT, Inkling 2 Mini's experts: 512 for the widest
 // tile was no faster)
 __host__ __device__ constexpr int i8m_threads(int t, int nj, int wr = 64) {
-#if defined(__HIPCC__)
-    return (void) t, (void) nj, (void) wr, 256;
-#else
     return wr == 128 || (nj == 8 && t != 12 && t != 13) ? 512 : 256;
-#endif
 }
 // Weight rows of a block: 128 for IQ3_XXS in the widest tile, each activation row it reads going into twice the
 // products (RTX PRO 6000, Qwen3.6's experts' gate|up, 2,048 rows: 472 -> 401 us); 64 otherwise (Q4_K [2048 -> 6144]
@@ -64,11 +60,7 @@ __host__ __device__ constexpr int i8m_threads(int t, int nj, int wr = 64) {
 // each warp two tiles of 16 weight rows.
 // (HIP: 64, the only block its products are written for)
 __host__ __device__ constexpr int i8m_rows(int t, int nj) {
-#if defined(__HIPCC__)
-    return (void) t, (void) nj, 64;
-#else
     return nj == 8 && t == 18 ? 128 : 64;
-#endif
 }
 // Tiles of 16 weight rows a warp multiplies: two for Q8_0, Q4_K and Q5_K in the widest tile (RTX PRO 6000, 2,048 rows:
 // Q4_K [2048 -> 6144] 265 -> 253 us, LFM2.5's Q4_K experts 647 -> 632, Q8_0 [2048 -> 8192] 297 -> 287), one otherwise
@@ -101,7 +93,6 @@ struct I8mSmem {
     static constexpr size_t bytes = (size_t) total * 4;
 };
 
-#if !defined(__HIPCC__)   // (CUDA's MMA, ldmatrix and cp.async; HIP has i8m_wmma below)
 // (not volatile: a product has no effect but its sums, and the compiler may then move it among the others)
 // Turing (sm_75) has the int8 MMA only as m8n8k16: an m16n8k32 is four of them and an m16n8k16 two, on the same
 // operand registers (a0 / a1 the fragment's rows g and g + 8, a2 / a3 its next 16 values; b0 / b1 likewise).  The
@@ -146,7 +137,6 @@ __device__ __forceinline__ void i8m_ldsm4(uint32_t (&r)[4], const uint32_t* p) {
 #endif
 }
 
-#endif
 
 // cp.async: 16 bytes from the card's memory into shared memory, the first n of them read and the rest zeros, without
 // registers.  i8m_cp_wait: this thread's copies have landed.
@@ -179,8 +169,6 @@ __device__ __forceinline__ void i8m_cp_wait() {
 #if defined(__HIPCC__) && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
                            defined(__gfx1150__) || defined(__gfx1151__))
 #define I8M_WMMA 11
-#elif defined(__HIPCC__) && (defined(__gfx1200__) || defined(__gfx1201__))
-#define I8M_WMMA 12
 #else
 #define I8M_WMMA 0
 #endif
@@ -1248,7 +1236,6 @@ __global__ void __launch_bounds__(i8m_threads(T, NJ, WR)) i8m_kernel(const uint8
 #endif
 }
 
-#if !defined(__HIPCC__)
 // the architecture the code running on this card was compiled for (a build may hold no pass for the card's own)
 __global__ void i8m_arch_kernel(int* out) {
 #if defined(__CUDA_ARCH__)
@@ -1258,7 +1245,6 @@ __global__ void i8m_arch_kernel(int* out) {
 #endif
 }
 
-#endif
 
 struct I8mCard {
     bool read = false, on = false;
@@ -1268,11 +1254,7 @@ struct I8mCard {
 
 // gemm_iq_i8_turing(): the kernel also where it is off by default, which a model asks for: Turing's code (sm_75).  On
 // HIP (RDNA3 / RDNA4) it is on by default, and --no-prompt-int8 turns it off
-#if defined(__HIPCC__)
-std::atomic<bool> i8m_turing{true};
-#else
 std::atomic<bool> i8m_turing{false};
-#endif
 
 // the current card: int8 tensor cores in the code it runs (Ampere's, or Turing's when asked), and the shared memory
 // it gives a block
@@ -1283,25 +1265,6 @@ I8mCard i8m_card() {
     int dev = 0;
     if (off || cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return I8mCard{};
     std::lock_guard<std::mutex> lock(mu);
-#if defined(__HIPCC__)
-    // HIP: RDNA3's and RDNA4's matrix cores (i8m_wmma), arch 1100 or 1200, and RDNA2's dot4 (I8M_DOT4), arch 1030; any
-    // other AMD card has no pass of the kernel
-    if (!known[dev].read) {
-        I8mCard c;
-        c.read = true;
-        cudaDeviceProp p;
-        if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
-            c.arch = gfx_arch_is_gfx12_wmma(p.gcnArchName) ? 1200 : gfx_arch_is_gfx11_wmma(p.gcnArchName) ? 1100
-                   : gfx_arch_is_rdna2(p.gcnArchName) ? 1030 : 0;
-            c.shared = (size_t) p.sharedMemPerBlock;
-            c.shared_sm = (size_t) p.maxSharedMemoryPerMultiProcessor;
-        }
-        known[dev] = c;
-    }
-    I8mCard c = known[dev];
-    c.on = c.arch != 0 && i8m_turing.load(std::memory_order_relaxed);
-    return c;
-#else
     if (!known[dev].read) {
         I8mCard c;
         c.read = true;
@@ -1320,7 +1283,6 @@ I8mCard i8m_card() {
     I8mCard c = known[dev];
     c.on = c.arch >= 800 || (c.arch >= 750 && i8m_turing.load(std::memory_order_relaxed));
     return c;
-#endif
 }
 
 template <int T, int NJ, int WR, bool RAW>
@@ -1340,11 +1302,7 @@ bool i8m_launch(int dev, dim3 grid, cudaStream_t s, const uint8_t* W, size_t mat
 
 // 64 weight rows a block: 128 measured slower on an RTX PRO 6000 (a dense Q8_0 [2048 -> 8192] times 2,048 rows 0.61 ms
 // against 0.46, the experts no faster), so only 64 is built
-#if defined(__HIPCC__)
-#define STRATA_I8M_TILES(X) X(1, 64) X(2, 64) X(4, 64) X(8, 64)   // (HIP: i8m_rows())
-#else
 #define STRATA_I8M_TILES(X) X(1, 64) X(2, 64) X(4, 64) X(8, 64) X(8, 128)
-#endif
 
 template <int T>
 size_t i8m_tile_bytes(int nj, int wr, bool raw) {
@@ -1368,11 +1326,7 @@ bool i8m_launch_type(const I8mCard& card, int dev, cudaStream_t s, const uint8_t
     static const bool raw_on = [] { const char* v = std::getenv("STRATA_I8M_RAW"); return v == nullptr || v[0] != '0'; }();
     const auto per_sm = [&](size_t b) { return card.shared_sm / (b + 1024); };
     // (Turing has no cp.async to copy it with, nor has HIP)
-#if defined(__HIPCC__)
-    constexpr bool kRaw = false;
-#else
     constexpr bool kRaw = i8m_raw_type(T);
-#endif
     const bool raw = kRaw && raw_on && card.arch >= 800 && i8m_raw_type(T) && K % 256 == 0 && (uintptr_t) W % 16 == 0 &&
                      (i8m_raw_bytes(T) % 16 != 0 || (row_bytes % 16 == 0 && mat_bytes % 16 == 0)) &&
                      i8m_tile_bytes<T>(nj, wr, true) <= card.shared &&

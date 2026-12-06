@@ -10,6 +10,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +22,23 @@
 
 namespace strata::poly {
 namespace {
+// STRATA_CPU_DETAIL=1: where cpu_experts()'s time goes, printed at the end of a run (cpu_experts_detail()).
+struct Detail {
+    std::atomic<long long> calls{0}, uses{0}, distinct{0}, rows{0}, bytes{0};
+    std::atomic<long long> ns_total{0}, ns_quant{0}, ns_gu{0}, ns_down{0}, ns_wait{0}, ns_meanwhile{0}, n_wait{0};
+};
+Detail g_detail;
+bool detail_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_CPU_DETAIL");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+long long ns_now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 // Rows of gate and up, and of down, a task.  With fewer tasks than several a thread, the last round left threads
 // idle at the end of every layer: 64 rows gave Tiel's 512-row experts 8 tasks each, and its down products 32 tasks.
@@ -310,10 +330,13 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             }
         }
     };
+    const bool det = detail_on();
+    const long long t_in = det ? ns_now() : 0;
     if (rows <= kRowsOnCaller)
         for (int t = 0; t < rows; ++t) quantize(t);
     else
         workers.run(rows, quantize);
+    const long long t_q = det ? ns_now() : 0;
     const size_t au_step = own_act ? au_bytes : a_bytes;
 
     // The uses of one expert next to each other (by), and where each expert's run of them starts (run).
@@ -383,11 +406,31 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
     for (int u = 0; u < n_run; ++u) left_of[(size_t) u].store(gu_tasks, std::memory_order_relaxed);
     std::atomic<int>* leftp = left_of.data();
     const int first = meanwhile ? 1 : 0;   // task 0, so it is taken at once
+    if (det) {
+        long long b = 0;
+        for (int u = 0; u < n_run; ++u)
+            b += (long long) (n_ff * (gu_row + u_row) + (size_t) n_embd * d_row);
+        g_detail.calls += 1;
+        g_detail.uses += n;
+        g_detail.distinct += n_run;
+        g_detail.rows += rows;
+        g_detail.bytes += b;
+    }
     workers.run(first + n_run * gu_tasks, [&](int t) {
-        if (t < first) return (*meanwhile)();
+        if (t < first) {
+            if (!det) return (*meanwhile)();
+            const long long a = ns_now();
+            (*meanwhile)();
+            g_detail.ns_meanwhile += ns_now() - a;
+            return;
+        }
         t -= first;
         const int u = orderp[t / gu_tasks], i0 = runp[u], i1 = runp[u + 1];
-        if (late && late[byp[i0]]) (*wait)(byp[i0]);
+        if (late && late[byp[i0]]) {
+            const long long a = det ? ns_now() : 0;
+            (*wait)(byp[i0]);
+            if (det) g_detail.ns_wait += ns_now() - a, g_detail.n_wait += 1;
+        }
         const CpuExpert& e = experts[byp[i0]];
         const int r0 = (t % gu_tasks) * per, r1 = std::min(n_ff, r0 + per);
         if (e.tmac_gate && e.tmac_up) {
@@ -511,6 +554,19 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
     }();
     const int d_per = any_lut_d ? Q::kTmacTileM : kRowsPerDownTask;
     const int d_tasks = (n_embd + d_per - 1) / d_per;
+    const long long t_gu = det ? ns_now() : 0;
+    struct DownTimer {
+        bool on;
+        long long t_in, t_q, t_gu;
+        ~DownTimer() {
+            if (!on) return;
+            const long long e = ns_now();
+            g_detail.ns_quant += t_q - t_in;
+            g_detail.ns_gu += t_gu - t_q;
+            g_detail.ns_down += e - t_gu;
+            g_detail.ns_total += e - t_in;
+        }
+    } down_timer{det, t_in, t_q, t_gu};
     workers.run(d_tasks, [&](int t) {
         const int r0 = t * d_per, r1 = std::min(n_embd, r0 + d_per);
         const int span = r1 - r0;
@@ -619,6 +675,26 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             r += nr;
         }
     });
+}
+
+// STRATA_CPU_DETAIL=1: one line on where cpu_experts()'s time went this run (empty when off or never called).
+std::string cpu_experts_detail(long long tokens) {
+    if (!detail_on() || g_detail.calls.load() == 0) return {};
+    const double tk = (double) std::max(tokens, 1LL), ms = 1e-6;
+    const double wall_ms = (double) g_detail.ns_total.load() * ms;
+    const double gb = (double) g_detail.bytes.load() / 1e9;
+    char b[768];
+    std::snprintf(b, sizeof b,
+                  "cpu detail: %lld calls, %.1f uses and %.1f distinct experts a token (%.2f rows a call), %.1f MB of "
+                  "weights a token; wall %.2f ms a token = quantize %.2f + gate/up %.2f + down %.2f; %.1f GB/s over the "
+                  "wall; late pool reads %lld (%.2f ms a token of thread time); launches meanwhile %.2f ms a token",
+                  g_detail.calls.load(), (double) g_detail.uses.load() / tk, (double) g_detail.distinct.load() / tk,
+                  (double) g_detail.rows.load() / (double) g_detail.calls.load(),
+                  (double) g_detail.bytes.load() / 1e6 / tk, wall_ms / tk, (double) g_detail.ns_quant.load() * ms / tk,
+                  (double) g_detail.ns_gu.load() * ms / tk, (double) g_detail.ns_down.load() * ms / tk,
+                  wall_ms > 0 ? gb / (wall_ms / 1000.0) : 0.0, g_detail.n_wait.load(),
+                  (double) g_detail.ns_wait.load() * ms / tk, (double) g_detail.ns_meanwhile.load() * ms / tk);
+    return b;
 }
 
 }  // namespace strata::poly

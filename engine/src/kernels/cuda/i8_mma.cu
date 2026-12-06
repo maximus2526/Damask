@@ -4,12 +4,8 @@
 // iq_kernels.cu does, in an anonymous namespace (only what i8_mma.cuh instantiates of it is compiled here).
 // HIP: RDNA3 and RDNA4 (i8_mma.cuh's i8m_wmma); a gfx906 build (wave64) compiles this file empty and takes
 // iq_kernels.cu's stubs.
-#if !defined(STRATA_HIP_GFX906)
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/dp4a.hpp"
-#if defined(__HIPCC__)
-#include "strata/kernels/gfx_arch.hpp"
-#endif
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -98,4 +94,3 @@ bool gemm_iq_i8_grouped(int ty, const void* W, size_t mat_bytes, int n_out, int 
     }
 }
 }  // namespace strata::kernels
-#endif

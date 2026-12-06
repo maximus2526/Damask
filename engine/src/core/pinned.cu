@@ -5,9 +5,6 @@
 #include "strata/core/arch_defaults.hpp"   // arena_skip_thp_request
 #include "strata/core/page_cache_drop.hpp"   // drop_range (the drop behind the arena read, Linux)
 #include "strata/kernels/cpu/expert_layout.hpp"   // per-role slice geometry for STRATA_NUMA_ARENA=1
-#if defined(STRATA_USE_HIP) && defined(__linux__)   // kfd_quiet NOREG scope: Linux HIP only, every other build keeps its old text
-#include "strata/core/kfd_quiet.hpp"   // NOREG: the arena's mode and its lock (the Radeon 780M class, Linux HIP)
-#endif
 #include <cstddef>
 
 #include <cuda_runtime.h>
@@ -609,15 +606,9 @@ void set_held_address_space(std::vector<uint64_t> bases) {
 }
 
 bool arena_no_register() {
-#if defined(STRATA_USE_HIP) && defined(__linux__)   // kfd_quiet NOREG scope: Linux HIP only, every other build keeps its old text
-    // an explicit setting wins over the engine's flag (kfd_quiet.hpp arena_unregistered: the same rule as before, testable)
-    return strata::core::kfd_quiet::arena_unregistered(std::getenv("STRATA_ARENA_PIN_GIB"),
-                                                       arena_uma_no_register_flag().load(std::memory_order_relaxed));
-#else
     const char* e = std::getenv("STRATA_ARENA_PIN_GIB");
     if (e != nullptr && *e != '\0') return std::string(e) == "none";   // an explicit setting wins over the engine's flag
     return arena_uma_no_register_flag().load(std::memory_order_relaxed);
-#endif
 }
 
 int arena_pin_cap_gib() {
@@ -671,83 +662,6 @@ std::vector<uint64_t> uniform_bounds(uint64_t bytes, uint64_t slice) {
     return b;
 }
 
-#if defined(_WIN32) && defined(STRATA_USE_HIP)
-// #3431.  On Windows the HIP runtime gives every cudaHostRegister'ed range a second address for the GPU (its alias), and it
-// takes any host pointer inside that alias for the registered memory.  Unlike the addresses of cudaMalloc, the alias is not
-// reserved in the process's own address space, so a thread stack, a heap block or a mapping can be placed there.  In about one
-// engine start in ten one was (the stack of the thread that pins the arena): a cudaMemcpy from a local variable then read the
-// arena, a copy back into one wrote the arena, and every long prompt was read wrong until the process ended, with no error.
-// So the alias range is reserved here (address space only, nothing committed), and a range whose alias already covers memory
-// in use is not kept: true when the alias is clear (or there is none), with its reservations added to `claims`.  A runtime that
-// reserves the alias itself would have every range refused here, and logged.
-bool claim_alias(void* host, uint64_t n, std::vector<void*>& claims, std::string& why) {
-    void* d = nullptr;
-    if (cudaHostGetDevicePointer(&d, host, 0) != cudaSuccess || d == nullptr || d == host) {
-        (void) cudaGetLastError();
-        return true;
-    }
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    const uint64_t gran = si.dwAllocationGranularity;                 // where VirtualAlloc can start a reservation
-    const uint64_t top = (uint64_t) si.lpMaximumApplicationAddress;  // nothing of the process lies above
-    const uint64_t a = (uint64_t) d, end = std::min<uint64_t>(a + n, top);
-    std::vector<void*> got;
-    MEMORY_BASIC_INFORMATION mbi;
-    char msg[256] = "";
-    // the granule the alias starts in: when it is free in front of the alias too, the reservation starts at its boundary, or a
-    // small allocation could still be placed there and reach into the alias
-    uint64_t at = a;
-    const uint64_t a0 = a & ~(gran - 1);
-    if (a0 < a && a0 < end && VirtualQuery((void*) a0, &mbi, sizeof mbi) == sizeof mbi && mbi.State == MEM_FREE &&
-        (uint64_t) mbi.BaseAddress + mbi.RegionSize > a)
-        at = a0;
-    while (at < end) {
-        if (VirtualQuery((void*) at, &mbi, sizeof mbi) != sizeof mbi) {
-            std::snprintf(msg, sizeof msg, "VirtualQuery failed at %#llx", (unsigned long long) at);
-            break;
-        }
-        const uint64_t re = std::min<uint64_t>((uint64_t) mbi.BaseAddress + mbi.RegionSize, end);
-        const uint64_t idle_lo = g_idle_stack_lo.load(), idle_hi = g_idle_stack_hi.load();
-        const bool held = mbi.State == MEM_RESERVE && std::binary_search(g_held.begin(), g_held.end(), (uint64_t) mbi.AllocationBase);
-        const bool idle = mbi.State != MEM_FREE && idle_lo < idle_hi && (uint64_t) mbi.AllocationBase == idle_lo && re <= idle_hi;
-        if (held || idle) {
-            // held: main()'s reservation, kept for the life of the process.  idle: the first thread's stack, which only waits
-            at = (uint64_t) mbi.BaseAddress + mbi.RegionSize;
-            continue;
-        }
-        if (mbi.State != MEM_FREE) {
-            ULONG_PTR lo = 0, hi = 0;
-            GetCurrentThreadStackLimits(&lo, &hi);
-            const bool own_stack = at < (uint64_t) hi && (uint64_t) lo < re;
-            const char* kind = own_stack ? "this thread's stack" : mbi.Type == MEM_IMAGE ? "a module" :
-                               mbi.Type == MEM_MAPPED ? "a mapped view" : "private memory";
-            std::snprintf(msg, sizeof msg, "the GPU alias [%#llx, +%llu MiB) of the range at %p covers memory in use at %#llx (%s, from %p)",
-                          (unsigned long long) a, (unsigned long long) (n >> 20), host, (unsigned long long) at, kind,
-                          mbi.AllocationBase);
-            break;
-        }
-        // a free piece that starts inside a granule shares it with an allocation: nothing new can start there
-        const uint64_t b = (at + gran - 1) & ~(gran - 1);
-        if (b < re) {
-            void* r = VirtualAlloc((void*) b, (SIZE_T) (re - b), MEM_RESERVE, PAGE_NOACCESS);
-            if (r == nullptr) {
-                std::snprintf(msg, sizeof msg, "could not reserve the GPU alias [%#llx, +%llu MiB) of the range at %p (error %lu)",
-                              (unsigned long long) a, (unsigned long long) (n >> 20), host, GetLastError());
-                break;
-            }
-            got.push_back(r);
-        }
-        at = (uint64_t) mbi.BaseAddress + mbi.RegionSize;
-    }
-    if (msg[0] != '\0') {
-        for (void* g : got) VirtualFree(g, 0, MEM_RELEASE);
-        why = msg;
-        return false;
-    }
-    claims.insert(claims.end(), got.begin(), got.end());
-    return true;
-}
-#endif
 
 // after the ranges are unregistered
 void release_alias_claims(std::vector<void*>& claims) {
@@ -993,18 +907,7 @@ cudaError_t register_range(PinnedArena& arena, void* p, uint64_t n) {
         g_reg_starts.push_back(p);
     }
 #endif
-#if defined(_WIN32) && defined(STRATA_USE_HIP)
-    std::string why;
-    if (e == cudaSuccess && !claim_alias(p, n, arena.alias_claims, why)) {
-        (void) pin_unregister(p);
-        (void) cudaGetLastError();
-        std::fprintf(stderr, "strata pin: %s; that range stays unregistered (#3431)\n", why.c_str());
-        arena.note = "left unregistered: " + why + " (#3431); " + arena.note;
-        return cudaErrorMemoryAllocation;
-    }
-#else
     (void) arena;
-#endif
     return e;
 }
 }  // namespace
@@ -1057,20 +960,6 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
         // 153-igpu (UMA mode): nothing is registered; the whole arena stays resident through the working-set lock instead
         slice_bytes = 1;   // "sliced" with no slice registered: the destructor unlocks from offset registered_bytes (0)
         const char* env = std::getenv("STRATA_ARENA_LOCK");
-#if defined(STRATA_USE_HIP) && defined(__linux__)   // kfd_quiet NOREG scope: Linux HIP only, every other build keeps its old text
-        // (kfd_quiet.hpp NOREG, the Radeon 780M class under Linux: when the engine chose this mode, no mlock is tried and nothing is said
-        // about it; a STRATA_ARENA_LOCK the user set decides as before)
-        const bool noreg = strata::core::kfd_quiet::noreg_flag().load(std::memory_order_relaxed);
-        if (backing == PageBacking::LargePages) {
-            note = "large pages are resident without a lock; " + note;
-        } else if (strata::core::kfd_quiet::arena_lock_wanted(noreg, env)) {
-            const strata::platform::LockResult lr = strata::platform::lock_resident((uint8_t*) base, bytes);
-            locked_bytes = lr.locked_bytes;
-            note = lr.note + "; " + note;
-        } else if (!noreg || env != nullptr) {
-            note = "arena lock disabled (STRATA_ARENA_LOCK=0); " + note;
-        }
-#else
         if (backing == PageBacking::LargePages) {
             note = "large pages are resident without a lock; " + note;
         } else if (env == nullptr || std::string(env) != "0") {
@@ -1080,7 +969,6 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
         } else {
             note = "arena lock disabled (STRATA_ARENA_LOCK=0); " + note;
         }
-#endif
         note = "NOT registered with the GPU driver (integrated GPU, UMA mode; STRATA_ARENA_PIN_GIB=0 registers it); " + note;
         return;
     }
@@ -1257,10 +1145,6 @@ PinnedArena::PinnedArena(uint64_t bytes, ByNeed, const std::vector<std::pair<uin
     } else if (env != nullptr && std::string(env) == "0") {
         note = "arena lock disabled (STRATA_ARENA_LOCK=0); " + note;
         locked_ranges.clear();
-#if defined(STRATA_USE_HIP) && defined(__linux__)   // kfd_quiet NOREG scope: Linux HIP only, every other build keeps its old text
-    } else if (none && !strata::core::kfd_quiet::arena_lock_wanted(strata::core::kfd_quiet::noreg_flag().load(std::memory_order_relaxed), env)) {
-        locked_ranges.clear();   // kfd_quiet.hpp NOREG chose the unregistered arena: no mlock tried, nothing said (as in the constructor above)
-#endif
     } else {
         for (const auto& r : locked_ranges) holes.emplace_back((uint8_t*) base + r.first, r.second);
         const strata::platform::LockResult lr = strata::platform::lock_resident_ranges(holes);

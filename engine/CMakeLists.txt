@@ -1,15 +1,18 @@
 # MK-12Strata Engine - Qwen4-35B-A3B Exclusive Build
 #
-# Hard-tuned for:
-#   - GPU: NVIDIA GeForce RTX 5070 12 GB (Blackwell sm_120 / sm_120a ONLY; zero legacy fatbin VRAM bloat)
-#   - CPU: AMD Ryzen 9 5900X (12 physical Zen 3 cores across 2x6-core CCDs, AVX2 + FMA3 + F16C + BMI2)
+# Tuned on:
+#   - GPU: NVIDIA GeForce RTX 5070 12 GB (Blackwell sm_120).  Builds for RTX 30 (sm_86) and RTX 40 (sm_89) too; the
+#     Blackwell FP4 kernels (sm_120a, below) are probed at run time and left out on the older cards.
+#   - CPU: AMD Ryzen 9 5900X (Zen 3).  The code needs x86-64-v3 only (AVX2 + FMA3 + F16C + BMI2): Intel Haswell or AMD
+#     Zen and newer.
 #   - RAM: 32 GB (OS-cached 11.52 GiB PLE shard + Rust/ASM 4-row CPU experts + Q8_0 / BasinKV)
 #   - Models: Qwen4-35B-A3B 4-bit (UD-Q4_K_XL and UD-IQ4_XS) exclusively
 cmake_minimum_required(VERSION 3.24)
 
-# Force sm_120 BEFORE enable_language(CUDA) so CMake never falls back to sm_75.
+# Set BEFORE enable_language(CUDA) so CMake never falls back to sm_75.  -DCMAKE_CUDA_ARCHITECTURES=120 builds for
+# RTX 50 only, about a third of the CUDA compile time.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS})
-  set(CMAKE_CUDA_ARCHITECTURES 120 CACHE STRING "Blackwell RTX 5070 (sm_120) only")
+  set(CMAKE_CUDA_ARCHITECTURES "86-real;89-real;120" CACHE STRING "RTX 30 (sm_86), RTX 40 (sm_89), RTX 50 (sm_120)")
 endif()
 
 project(mk12strata VERSION 0.1.66 LANGUAGES C CXX CUDA)
@@ -40,7 +43,7 @@ if(MSVC)
     add_link_options(/DEBUG /OPT:REF /OPT:ICF /NODEFAULTLIB:LIBCMT)
   endif()
 else()
-  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-O3;-march=znver3>)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-O3;-march=x86-64-v3;-mtune=znver3>)
 endif()
 
 add_compile_definitions(
@@ -129,7 +132,7 @@ if(MSVC)
 else()
   set_source_files_properties(
     src/quant/x86/dot_avx2.cpp src/quant/x86/act_avx2.cpp src/quant/x86/tmac_avx2.cpp
-    PROPERTIES COMPILE_OPTIONS "-march=znver3;-mavx2;-mfma;-mf16c;-ffp-contract=fast")
+    PROPERTIES COMPILE_OPTIONS "-march=x86-64-v3;-mtune=znver3;-mavx2;-mfma;-mf16c;-ffp-contract=fast")
 endif()
 
 # ---- 4. Minimal GPU Runtime (strata_core) ----------------------------------

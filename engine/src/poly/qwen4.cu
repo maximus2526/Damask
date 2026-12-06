@@ -1173,7 +1173,7 @@ q4_gdn_state_reg_kernel(const float* qkv, const float* decay,
             const int i = lane + k * WARP;
             const float nv = fmaf(da, c[k], ka[k] * delta);
             c[k] = nv;
-#if defined(__CUDA_ARCH__) && !defined(__HIPCC__)
+#if defined(__CUDA_ARCH__)
             if (m) __stcs(m + i, nv);
 #else
             if (m) m[i] = nv;

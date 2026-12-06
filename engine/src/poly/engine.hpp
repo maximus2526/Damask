@@ -8,7 +8,7 @@
 // gemma4.hpp) that reads the model's shape, loads a layer's weights and composes a layer from the kernels;
 // Engine::open() picks it by the file's general.architecture.
 //
-// On several cards (Options::layer_split) each card has an engine of its own for a run of the layers, with their
+// On several cards (split_; no command-line option sets it up in this build) each card has an engine of its own for a run of the layers, with their
 // weights, caches, state and expert cache, and the last one has the output and the draft block.  The first one is
 // the one the caller holds: it runs its layers, hands the rows of the residual on to the next one through host
 // memory, and the next one goes on from them.
@@ -60,10 +60,6 @@ struct KvFull : std::runtime_error {
 enum class KvFmt { kAuto = -1, kFp16 = 0, kQ8_0 = 1, kInt8 = 2, kInt8K = 3, kQ4_0 = 4, kFp8 = 5 };
 
 struct Options {
-#if defined(STRATA_GPU_METAL)
-    bool metal_optimize = true;
-    bool metal_balanced = true;
-#endif
     std::string model;
     int max_context = 32768;      ///< MK-12Strata default: 32K context fits cleanly on RTX 5070 12 GB with Q8_0 KV
     int threads = 12;             ///< MK-12Strata default: 12 physical Zen 3 cores (Ryzen 9 5900X, 2x6-core CCDs)
@@ -139,9 +135,6 @@ struct Options {
     int expert_gpu = -1;          ///< Inkling 2: a second CUDA device (this process's number) for the routed experts
                                   ///< the first card has no room for (--expert-gpu, expert_card.hpp); -1: none
     int expert_gpu_reserve_mib = -1;   ///< VRAM that card keeps free beside them (--expert-gpu-reserve-mib); -1: 512
-    std::string layer_split;      ///< the layers across the CUDA devices this process sees, in their order: "auto"
-                                  ///< (by each card's free VRAM) or the first layer of each later card ("20,30");
-                                  ///< empty, or one device: the current card alone
     int batch = 0;                ///< sequences beside the first, each with a state and caches of its own (bind(),
                                   ///< step()); 0: one sequence
     bool batch_mtp = false;       ///< step() takes a guess beside each sequence's token (steps_guesses())
@@ -590,11 +583,9 @@ protected:
     virtual int current_pass() const { return 0; }
     /// Merge deferred CPU expert output `def` (n * n_embd floats, pinned) from (prev_il, prev_pass) at cur_il.
     virtual void apply_deferred(int prev_il, int prev_pass, int cur_il, const float* def, int n);
-#if !defined(STRATA_GPU_METAL)
     /// Doorbell merge at cur_il: waits for previous deferred share (seq[2]) and current immediate share (seq[1]),
     /// merges both, and advances seq[2] = seq[3], seq[3] = 0, seq[1] = 0.
     virtual void bell_apply_deferred(int prev_il, int prev_pass, int cur_il, int n);
-#endif
     /// Whether read() may take a prompt's calls through a layer together before the next layer.  Not where a call's
     /// layers keep rows of their own between them, or do not run in order.
     virtual bool reads_by_layer() const { return true; }
@@ -984,20 +975,6 @@ protected:
     void held_is_budget();
     void settle_swaps();
     virtual void clear_arch_graphs() {}
-#if defined(STRATA_GPU_METAL)
-    virtual std::optional<uint64_t> metal_host_available() const;
-    size_t metal_host_headroom();
-    void metal_invalidate_graphs();
-    void metal_sync_memory();
-    void metal_cover(int64_t end);
-    virtual void metal_resize_cache(size_t limit);
-    bool metal_mind_memory();
-    size_t metal_cache_limit_ = SIZE_MAX;
-    size_t metal_cache_bytes_ = 0;
-    size_t metal_warm_bytes_ = 0;
-    unsigned metal_growth_samples_ = 0;
-    bool metal_host_warning_ = false;
-#endif
 
     Options opt_;
     std::unique_ptr<Shards> gg_;
@@ -1006,9 +983,7 @@ protected:
     std::shared_ptr<Workers> workers_;   ///< on several cards, one for all of them: they take turns
     std::unique_ptr<Aside> aside_;       ///< hands the card a call's cached experts while the workers do the CPU's
     std::unique_ptr<Aside> defer_aside_; ///< runs deferred CPU experts asynchronously while the card advances to next layer
-#if !defined(STRATA_GPU_METAL)
     std::unique_ptr<ExpertCard> ecard_;  ///< --expert-gpu's card, or null
-#endif
     int node_ = -1;
     // A layer split (open()).  The layers of the model are [lo_, hi_) here, and the engine of the next card has
     // the ones after.  A later card's engine reads its first layer's input from pass_, which the one before wrote:
@@ -1213,9 +1188,6 @@ protected:
         void* p = nullptr;
         size_t bytes = 0;   ///< a kv_alloc() buffer's for every `per` rows; a seq_alloc() one's, all of it
         int per = 0;        ///< 0: seq_alloc()'s
-#if defined(STRATA_GPU_METAL)
-        size_t capacity = 0; ///< allocated bytes, distinct from the logical context's address range
-#endif
     };
     struct Seq {
         int64_t pos = 0, kv_rows = 0, kv_reach = 0, ahead_pos = -1;
@@ -1515,6 +1487,8 @@ protected:
     std::vector<PoolRead> pool_reads_;   ///< pool_take()'s experts to read into their slots now
     void pool_take(const Layer& L, int il, CpuExpert* host, int n);
     void pool_read(const Layer& L, PoolRead& r);
+    bool pool_start_reads(const Layer& L, int il, const CpuExpert* host, int n, uint8_t* late);
+    void pool_wait(const Layer& L, int il, const CpuExpert& x);
     void pool_fill();
     int first_moe_layer() const;
     // The prompt's own uses of each expert since trim() (moe_rows()), and its rows: after a long one, the answer's

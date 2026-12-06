@@ -1150,7 +1150,8 @@ class StrataEngine:
         except Exception:                               # noqa: BLE001 - a note must never stop a start
             pass
         try:                                            # which drafter runs, and in plain words why not the one that was asked for
-            self.info.update(drafting.engine_info(args, start_log_text(log, log_start), drafting.take_note()))
+            self.info.update(drafting.engine_info(args, start_log_text(log, log_start), drafting.take_note(),
+                                                  poly="strata-poly" in os.path.basename(str(exe)).lower()))
         except Exception:                               # noqa: BLE001 - a note must never stop a start
             pass
         self.ended = False                              # READY: alive from here (restart() set it True, #344)
@@ -3291,7 +3292,7 @@ class StrataEngine:
             with (wlock if wlock is not None else contextlib.nullcontext()):
                 self.proc.stdin.write(f"{send} {path}\n" if path else f"{send}\n")
                 self.proc.stdin.flush()
-        except OSError:
+        except (OSError, AttributeError, ValueError):   # as _send(): close() closes stdin, then clears proc
             raise self._engine_died() from None
         silence = float(self.silence_s or 0)
         heard = time.monotonic()

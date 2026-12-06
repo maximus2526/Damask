@@ -111,7 +111,7 @@ Unsloth publishes `Qwen4-35B-A3B` as GGUF in several quantizations. Every one is
 | `UD-Q6_K_XL` | 52.2 GB | 26.4 GB | 21.8 GB | 40 GB | does not fit 32 GB of RAM |
 | `UD-Q8_K_XL` | 62.3 GB | 34.2 GB | 21.8 GB | 48 GB | does not fit 32 GB of RAM |
 
-Sizes are from the upstream PolyStrata notes in [docs/models/qwen4.md](docs/models/qwen4.md).
+Sizes are from the upstream PolyStrata notes in [docs/models/qwen4.md](docs/models/qwen4.md). Every model, variant (stock, uncensored) and add-on the engine runs is listed in [docs/MODELS.md](docs/MODELS.md).
 
 The files this engine runs, with pinned download links and exact sizes, are listed in [models.json](models.json). [Damask Harness](https://github.com/maximus2526/damask-harness) reads that file for its model manager: it downloads the engine and these models, and greys out the ones already on disk.
 
@@ -144,6 +144,15 @@ A second run went through Pi GUI as an agent with a shorter prompt (a compact ca
 </p>
 
 ## Run it
+
+> [!TIP]
+> **Not on an RTX 5070 / Ryzen 9 5900X? Tune Damask for your PC first: optional, but it gives the best experience.**
+> Damask runs with its defaults on any RTX 30/40/50 card and AVX2 CPU. These two steps fit it to your hardware:
+>
+> - **Script:** `powershell -ExecutionPolicy Bypass -File win\tune-damask.ps1` detects the GPU, CPU, RAM and disk and
+>   writes `data\damask-tuned.cmd`, which `mk12-build.bat` (builds for your card only) and the launchers read.
+> - **AI agent:** paste the prompt from [docs/SETUP-PROMPT.md](docs/SETUP-PROMPT.md) into Claude Code, Codex or a similar
+>   agent opened in this folder. It checks the tools, builds, measures a few settings on your PC and keeps the fastest.
 
 You need the two GGUF shards of the Unsloth build of `Qwen4-35B-A3B` (`UD-IQ4_XS` or `UD-Q4_K_XL`) in `C:\PolyStrata-data\models\`, `models\` in this folder, or `D:\Models\`. Other locations go in the `DAMASK_QWEN4_IQ4` / `DAMASK_QWEN4_Q4` variables. Shard 2 is found next to shard 1.
 

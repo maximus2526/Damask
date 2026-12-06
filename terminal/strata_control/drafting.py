@@ -1845,7 +1845,7 @@ def take_note() -> str:
     return note
 
 
-def engine_info(args: list[Any], log_text: str = "", note: str = "") -> dict[str, str]:
+def engine_info(args: list[Any], log_text: str = "", note: str = "", poly: bool = False) -> dict[str, str]:
     """The facts of one engine start for /metrics and the apps: ``drafting`` (mtp | dflash2 | dspark | off) and ``drafting_note`` (plain words, or ""): the one drafter this
     start loads (``--draft dflash2`` without ``--mtp``, ``--draft dspark``, ``--mtp`` without ``--draft``), and why it is not the one asked for. The engine's own log wins over the choice."""
     items = [str(a) for a in args]
@@ -1853,6 +1853,10 @@ def engine_info(args: list[Any], log_text: str = "", note: str = "") -> dict[str
     asked_dspark = any(items[i] == "--draft" and i + 1 < len(items) and items[i + 1] == "dspark" for i in range(len(items)))
     fell_back = fallback_note(log_text) if asked_dflash2 else ""
     drafter = "mtp" if "--mtp" in items else "off"
+    # strata-poly: the model's own MTP block guesses unless --no-draft, and --draft-model / --dflash2 loads DFlash2
+    # (`poly`: the engine started is strata-poly; `args` are its flags, without the program)
+    if poly and "--no-draft" not in items:
+        drafter = "dflash2" if ("--draft-model" in items or "--dflash2" in items) else "mtp"
     if asked_dflash2 and not fell_back:
         drafter = "dflash2"
     elif asked_dspark and "Skipping DSpark drafter" not in str(log_text or ""):

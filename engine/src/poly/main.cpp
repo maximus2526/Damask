@@ -11,6 +11,7 @@
 #include "strata/core/conversation_file.hpp"
 #include "strata/core/conversation_memory.hpp"
 #include "strata/mk12_core.h"
+#include "strata/quant/isa.hpp"
 #include "strata/quant/tmac.hpp"
 #include "strata/spec/draft_policy.hpp"
 #include "strata/spec/suffix_drafter.hpp"
@@ -376,6 +377,7 @@ public:
     struct Item {
         std::string line;
         std::vector<int32_t> ids;
+        uint64_t stops = 0;   // stop_seq when the line was read: the STOPs that came before it
     };
 
     Lines() : th_([this] { read(); }) { th_.detach(); }
@@ -386,6 +388,7 @@ public:
         Item it = std::move(q_.front());
         q_.pop_front();
         last_ids_ = std::move(it.ids);
+        last_stops_ = it.stops;
         return std::move(it.line);
     }
     /// The next line when there is one.
@@ -395,6 +398,7 @@ public:
         Item it = std::move(q_.front());
         q_.pop_front();
         last_ids_ = std::move(it.ids);
+        last_stops_ = it.stops;
         line = std::move(it.line);
         return true;
     }
@@ -406,6 +410,7 @@ public:
         Item it = std::move(q_.front());
         q_.pop_front();
         last_ids_ = std::move(it.ids);
+        last_stops_ = it.stops;
         line = std::move(it.line);
         return true;
     }
@@ -431,6 +436,12 @@ public:
 
     std::atomic<bool> stop{false};
     std::atomic<uint64_t> stop_seq{0};
+    /// A request begins: the STOPs read before its line are stale, one read after it (while the line waited in the
+    /// queue) is the request's own and stays.  The reader counts a STOP before it sets `stop`, so none is lost here.
+    void begin_request() {
+        stop.store(false);
+        if (stop_seq.load() != last_stops_) stop.store(true);
+    }
 
 private:
     static bool read_line(std::string& out) {
@@ -463,8 +474,8 @@ private:
         while (read_line(l)) {
             quit = quit || l == "QUIT";
             if (l == "STOP") {
+                stop_seq.fetch_add(1);   // counted first: begin_request() reads the count after it clears `stop`
                 stop.store(true);
-                stop_seq.fetch_add(1);
                 continue;
             }
             std::vector<int32_t> ids;
@@ -528,6 +539,7 @@ private:
         push(Item{"QUIT", {}});
     }
     void push(Item it) {
+        it.stops = stop_seq.load();
         { std::lock_guard<std::mutex> l(m_); q_.push_back(std::move(it)); }
         cv_.notify_one();
     }
@@ -536,6 +548,7 @@ private:
     std::condition_variable cv_;
     std::deque<Item> q_;
     std::vector<int32_t> last_ids_;
+    uint64_t last_stops_ = 0;   // the popped line's Item::stops (the popping thread's)
     std::thread th_;
 };
 
@@ -714,7 +727,7 @@ struct Session {
                     r.finish = "cancel";
                     break;
                 }
-                co_done = with_co;
+                co_done = co_done || with_co;   // a later piece of the same prompt has none left to take
                 co_read.clear();
             } else {
                 // A request with nothing to read but its last token (the server's: one that wrote alone and goes on
@@ -1328,6 +1341,16 @@ bool session_file(Session& ss, bool save, const std::string& name, bool batch) {
     return true;
 }
 
+// A BSTOP's or BYIELD's slot: the number the text is, or -1 where it is none ("", "x", "1x"), which atoi() read as
+// slot 0.  Spaces after the number are let be (a line's end).
+static int slot_arg(const char* s) {
+    char* end = nullptr;
+    const long v = std::strtol(s, &end, 10);
+    if (end == s) return -1;
+    while (*end == ' ' || *end == '\r' || *end == '\t') ++end;
+    return *end == '\0' && v >= 0 && v < (1L << 20) ? (int) v : -1;
+}
+
 int serve(Session& ss) {
     Engine& engine = ss.engine;
     std::vector<Slot> slots((size_t) engine.sequences() - 1);
@@ -1529,11 +1552,11 @@ int serve(Session& ss) {
     Clock::time_point piece_t0;
     const std::function<bool(int64_t)> between = [&](int64_t at) {
         for (const std::string& l : lines.take("BSTOP ")) {
-            const int b = std::atoi(l.c_str() + 6);
+            const int b = slot_arg(l.c_str() + 6);
             if (b >= 0 && b < (int) slots.size()) slots[(size_t) b].stop = true;
         }
         int to = -1;
-        for (const std::string& l : lines.take("BYIELD")) to = l.size() > 7 ? std::atoi(l.c_str() + 7) : -1;
+        for (const std::string& l : lines.take("BYIELD")) to = l.size() > 7 ? slot_arg(l.c_str() + 7) : -1;
         if (to >= 0 && to < (int) slots.size() && !slots[(size_t) to].active && (admit < 0 || to == admit) && text &&
             ids_n - at > (long long) engine.max_rows()) {
             gives_to = to;
@@ -1572,7 +1595,7 @@ int serve(Session& ss) {
         // BSTOP <slot>: the slot ends with its next token.  BYIELD: a long read gives way to a shorter one in the
         // other engine only; this one reads it to its end.
         if (line.rfind("BSTOP ", 0) == 0) {
-            const int b = std::atoi(line.c_str() + 6);
+            const int b = slot_arg(line.c_str() + 6);
             if (b >= 0 && b < (int) slots.size()) slots[(size_t) b].stop = true;
             continue;
         }
@@ -1604,7 +1627,7 @@ int serve(Session& ss) {
             if (cr.slot >= 0 && cr.slot < (int) slots.size() && cr.ids.size() >= 3) co_pending.push_back(std::move(cr));
             continue;
         }
-        lines.stop.store(false);   // a STOP that came between requests is stale
+        lines.begin_request();   // a STOP that came between requests is stale
         // BGEN <slot> <max_new> ... reads the prompt and picks its first token as GEN 1 does, then the request goes
         // on in that slot (BADM <slot> 1), or ends there (BADM <slot> 0)
         admit = -1;
@@ -1873,7 +1896,7 @@ int serve(Session& ss) {
             continue;
         }
         const long long n = (long long) ids.size();
-        if (n + max_new > engine.max_context()) {
+        if (max_new > engine.max_context() - n) {
             std::printf("ERR prompt (%lld tokens) + max_new (%lld) exceeds the context (%d)\n", n, max_new,
                         engine.max_context());
             std::fflush(stdout);
@@ -2136,6 +2159,10 @@ int once(Session& ss, const std::vector<int32_t>& ids, const Pictures& pictures,
                      100.0 * (double) st.tmac_cpu_experts / (double) std::max<int64_t>(st.cpu_experts, 1));
     if (st.deferred_experts > 0)
         std::fprintf(stderr, "strata-poly: deferred %lld CPU expert evaluations\n", (long long) st.deferred_experts);
+    {
+        const std::string d = strata::poly::cpu_experts_detail((long long) st.tokens);
+        if (!d.empty()) std::fprintf(stderr, "strata-poly: %s\n", d.c_str());
+    }
     return 0;
 }
 
@@ -2269,10 +2296,6 @@ int check_batch(Engine& engine, const std::vector<int32_t>& ids, int k, long lon
 }
 
 void usage() {
-#if defined(STRATA_GPU_METAL)
-    std::fprintf(stderr, "Metal defaults: optimized expert overlap and compact MMQ (disable: --no-metal-optimize), "
-                         "--metal-memory legacy|balanced (default balanced)\n");
-#endif
     std::fprintf(stderr,
                  "usage: strata-poly --model FILE.gguf (--serve | --tokens ID,ID,... [--max-new N])\n"
                  "  --max-context N        tokens the attention caches hold (Damask default 32768)\n"
@@ -2286,9 +2309,6 @@ void usage() {
                  "                         but for the reserve above), keep it for the whole run and move it between\n"
                  "                         the expert cache and the attention caches as the context grows and shrinks,\n"
                  "                         in 2 MiB pieces; nothing is given back to the card (needs VMM)\n"
-                 "  --layer-split S        the model's layers across the CUDA devices this process sees, in their\n"
-                 "                         order: S is auto (by each card's free VRAM) or the first layer of each\n"
-                 "                         later card, as 20 or 20,30 (default: the first card alone)\n"
                  "  --expert-gpu N         Inkling 2: CUDA device N holds the routed experts the first card has no room\n"
                  "                         for, as many as fit, and computes them for an answer's tokens; the CPU\n"
                  "                         takes the rest (default: none)\n"
@@ -2329,9 +2349,6 @@ void usage() {
                  "  --kv fmt               the K and V attention caches' format: q8_0 (Damask default, half the\n"
                  "                         KV VRAM; auto-switches to fp16 when --basinkv is enabled); fp16 (exact);\n"
                  "                         q4_0 (4-bit KV cache, 47%% smaller Host/PCIe footprint with --kv-resident)\n"
-#if defined(STRATA_GPU_METAL)
-                 "                         Metal default: q8_0 for a compatible Qwen35MoE geometry, else fp16\n"
-#endif
                  "  --expert-swaps N       while an answer is written, up to N experts it keeps using are on their way\n"
                  "                         into VRAM, in place of cached ones it uses less (default 64, Inkling 2: 128;\n"
                  "                         up to 256; 0 = the cache stays as it was loaded)\n"
@@ -2460,8 +2477,15 @@ void on_terminate() {
 
 int main(int argc, char** argv) {
     std::set_terminate(on_terminate);
+    // The whole build is AVX2 (/arch:AVX2, Rust x86-64-v3): on an older CPU it would end with an illegal instruction
+    // and no word of why.  STRATA_FORCE_ISA (tests that cap the probes) skips this.
+    if (const char* f = std::getenv("STRATA_FORCE_ISA"); (f == nullptr || *f == 0) &&
+                                                         !(strata::quant::caps().avx2 && strata::quant::caps().bmi2)) {
+        std::fprintf(stderr, "strata-poly: this CPU has no AVX2/FMA/F16C/BMI2 (x86-64-v3), which the CPU experts need: "
+                             "an Intel Haswell (2013) or AMD Zen (2017) or newer\n");
+        return 2;
+    }
     no_power_throttling();
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     // The cached experts' warp kernel and 32 of them a launch (native_mmvq_slots_wide()), the HIP build's default,
     // here too unless STRATA_SLOTS_WARP says otherwise: the same bits, and on lab-pro6000 (RTX PRO 6000) Qwen3.6
     // UD-Q3_K_M wrote 380-391 tokens/s where 353-360 with every expert in VRAM, 267-269 where 232-238 held to 12 GB.
@@ -2472,7 +2496,6 @@ int main(int argc, char** argv) {
         setenv("STRATA_SLOTS_WARP", "1", 0);
 #endif
     }
-#endif
     Options o;
     CacheFlags cache;
     Sampling s;
@@ -2493,18 +2516,6 @@ int main(int argc, char** argv) {
         };
         if (a == "--model") o.model = val();
         else if (a == "--serve") want_serve = true;
-#if defined(STRATA_GPU_METAL)
-        else if (a == "--metal-optimize") o.metal_optimize = true;
-        else if (a == "--no-metal-optimize") o.metal_optimize = false;
-        else if (a == "--metal-memory") {
-            const std::string policy = val();
-            if (policy != "legacy" && policy != "balanced") {
-                std::fprintf(stderr, "strata-poly: --metal-memory requires legacy or balanced\n");
-                return 2;
-            }
-            o.metal_balanced = policy == "balanced";
-        }
-#endif
         else if (a == "--max-context") o.max_context = std::atoi(val());
         else if (a == "--threads") o.threads = std::atoi(val());
         else if (a == "--vram-reserve-mib") o.vram_reserve_mib = std::atoi(val());
@@ -2588,8 +2599,12 @@ int main(int argc, char** argv) {
         else if (a == "--route-top") o.route_top = std::atoi(val());
         else if (a == "--skip-weight") o.skip_weight = (float) std::atof(val());
         else if (a == "--cache-bias") o.cache_bias = (float) std::atof(val());
-        else if (a == "--layer-split") o.layer_split = val();
         else if (a == "--expert-gpu") o.expert_gpu = std::atoi(val());
+        else if (a == "--layer-split") {
+            // Accepted for the server's multi-GPU configs; it was never wired to the engine, which runs on one card.
+            (void) val();
+            std::fprintf(stderr, "strata-poly: --layer-split is ignored (this build runs on one card)\n");
+        }
         else if (a == "--expert-gpu-reserve-mib") o.expert_gpu_reserve_mib = std::atoi(val());
         else if (a == "--batch" || a == "--slots") o.batch = std::atoi(val());
         else if (a == "--batch-mtp") o.batch_mtp = true;
@@ -2764,7 +2779,7 @@ int main(int argc, char** argv) {
         int rc = 0;
         if (want_serve) {
             rc = serve(ss);
-        } else if ((long long) ids.size() + max_new > engine.max_context()) {
+        } else if (max_new > engine.max_context() - (long long) ids.size()) {
             throw std::runtime_error("the prompt and --max-new together exceed --max-context");
         } else if (check > 0 && check >= engine.sequences()) {
             // the engine dropped --batch (a model that runs one sequence with these options says why)
@@ -2782,6 +2797,9 @@ int main(int argc, char** argv) {
                 if (!wrong.empty()) throw std::runtime_error(wrong);
             }
             if (!follow.empty()) ss.follow = &follow;
+            // as serve() does before its first request: trim() fills the RAM pool with the experts the profile used
+            // most (pool_fill()).  Without it a one-shot run read every CPU expert late, at its first use.
+            engine.trim();
             rc = once(ss, ids, pictures, image_pad, max_new, s, top_probs);
         }
         engine.save_profile();

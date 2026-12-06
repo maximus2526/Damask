@@ -30,14 +30,14 @@
 #include <string>
 #include <vector>
 
-#if defined(STRATA_EXPERIMENTAL_SM60) && !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
+#if defined(STRATA_EXPERIMENTAL_SM60) && \
     !defined(STRATA_GPU_METAL)
 #define STRATA_EXPERT_NIBBLE_BUILT 1
 #else
 #define STRATA_EXPERT_NIBBLE_BUILT 0
 #endif
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__CUDACC__)
 #define STRATA_NIB_HD __host__ __device__
 #else
 #define STRATA_NIB_HD

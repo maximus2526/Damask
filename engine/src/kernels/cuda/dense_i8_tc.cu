@@ -46,7 +46,7 @@ struct Q81Block {
 };
 static_assert(sizeof(Q81Block) == 36);
 
-#if !defined(__HIPCC__) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 750)
+#if (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 750)
 #define STRATA_DENSE_I8_SM80 1
 #else
 #define STRATA_DENSE_I8_SM80 0
@@ -1681,9 +1681,6 @@ __global__ void __launch_bounds__(256) dense_i8_tc_prefill_kernel(
 }
 
 int current_cc() {
-#if defined(__HIPCC__)
-    return 0;
-#else
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0) { (void) cudaGetLastError(); return 0; }
     int mj = 0, mn = 0;
@@ -1693,7 +1690,6 @@ int current_cc() {
         return 0;
     }
     return mj * 10 + mn;
-#endif
 }
 
 }  // namespace

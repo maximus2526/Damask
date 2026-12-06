@@ -69,9 +69,7 @@ protected:
     void load_extra(const uint8_t* src, int64_t pos) override;
     void alloc_caches() override;
     void assign_scratch() override;
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     bool scratch_layouts() const override { return true; }
-#endif
     int widest() const override;
     int streams() const override { return hc_; }
     void reset_call() override;
@@ -83,13 +81,12 @@ protected:
     void output_rows(int first, int rows, float* h) override;
     void route(int il, const float* logits, int32_t token, int* ids, float* w, float* tmp) const override;
     bool route_card(int il, int n, int32_t* ids, float* w) override;
+    // The doorbell (a token alone routed on the card, the experts it lacks rung to the CPU) is opt-in for Qwen4:
+    // STRATA_QWEN4_BELL=1.  Measured on the RTX 5070 it gave no speed and its answers did not repeat bit for bit
+    // between runs (with and without a RAM pool), so the host's routing stays the default until that is understood.
+    bool bells() const override;
     bool moe_sum_later(int n) const override {
-#if defined(STRATA_GPU_METAL)
-        (void) n;
-        return false;
-#else
         return whole_rec_ && !bell_ && !rows_of_ && !opt_.dump && n >= 1 && n <= 8;
-#endif
     }
     void moe_shared(const Layer& L, int il, int n) override;
     void block_attend(int64_t pos, int n) override;
@@ -260,11 +257,17 @@ private:
     uint64_t ple_table_rows_ = 0;
     std::vector<std::array<int32_t, kPleRing>> ple_ring_;
     std::vector<int64_t> ple_idx_;
-    float* h_ple_emb_ = nullptr;   ///< pinned [rows_, ple_dim_]
+    // Two pinned row buffers and their copy events, one step each in turn: the rows of step k+1 are gathered while
+    // step k's copy may still be reading the other buffer, so the host no longer waits for that copy every token.
+    // h_ple_emb_ / ev_ple_ are the current step's pair.
+    float* h_ple_bufs_[2] = {};    ///< pinned [rows_, ple_dim_] each
+    void* ev_ple_bufs_[2] = {};
+    bool ple_busy_[2] = {};        ///< a copy from that buffer was queued and not yet waited for
+    int ple_par_ = 0;
+    float* h_ple_emb_ = nullptr;
     void* ple_stream_ = nullptr;
     void* ev_ple_ = nullptr;
     int ple_prepared_rows_ = 0;
-    bool ple_inflight_ = false;
     bool ple_wait_needed_ = false;
     bool gr_deferred_write_ = false;
     std::atomic<bool> ple_warm_stop_{false};

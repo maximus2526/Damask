@@ -70,20 +70,11 @@ __device__ __forceinline__ T b_shfl_down_32(T v, unsigned int delta) {
 
 template <typename T>
 __device__ __forceinline__ T b_shfl_xor_width(T v, int mask, int width, unsigned int cuda_mask) {
-#if defined(STRATA_USE_HIP)
-    (void) cuda_mask;
-    return __shfl_xor(v, mask, width);
-#else
     return __shfl_xor_sync(cuda_mask, v, mask, width);
-#endif
 }
 
 __device__ __forceinline__ uint32_t b_ballot_32(bool pred) {
-#if defined(STRATA_USE_HIP) && defined(__AMDGCN_WAVEFRONT_SIZE) && (__AMDGCN_WAVEFRONT_SIZE == 64)
-    return static_cast<uint32_t>(static_cast<unsigned long long>(__ballot(pred)) >> (__lane_id() & 32u));
-#else
     return __ballot_sync(0xffffffffu, pred);
-#endif
 }
 
 __device__ __forceinline__ float warp_sum_f32(float v) {

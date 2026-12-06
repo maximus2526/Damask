@@ -16,9 +16,6 @@
 #include "strata/kernels/i8_expert_rule.hpp"
 #include "strata/kernels/dp4a.hpp"
 #include "strata/kernels/q8_1_finite.hpp"
-#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
-#include "strata/kernels/hip_unsloth_wmma.hpp"
-#endif
 #include "s26_tsum.cuh"
 #include "slots.cuh"
 
@@ -65,18 +62,6 @@ __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
     return s * 0x01010101;
 }
 __device__ __forceinline__ int2 get_int_from_table_16(const int& q4, const int8_t* table) {
-#if defined(__HIPCC__) || defined(STRATA_HIP_GFX906)
-    // AMD: llama.cpp's HIP lookup (vecdotq.cuh) - v_perm_b32 takes 3-bit byte indices, so the low and high halves
-    // of the table are looked up and the index MSB picks between them: 4 perms per 8 values.
-    const uint32_t* v32 = reinterpret_cast<const uint32_t*>(table);
-    const uint32_t q_even = (uint32_t) q4, q_odd = (uint32_t) q4 >> 4;
-    const uint32_t el = __builtin_amdgcn_perm(v32[1], v32[0], q_even & 0x07070707u);
-    const uint32_t ol = __builtin_amdgcn_perm(v32[1], v32[0], q_odd & 0x07070707u);
-    const uint32_t eh = __builtin_amdgcn_perm(v32[3], v32[2], q_even & 0x07070707u);
-    const uint32_t oh = __builtin_amdgcn_perm(v32[3], v32[2], q_odd & 0x07070707u);
-    return make_int2((int) __builtin_amdgcn_perm(eh, el, 0x03020100u | ((q_even & 0x08080808u) >> 1)),
-                     (int) __builtin_amdgcn_perm(oh, ol, 0x03020100u | ((q_odd & 0x08080808u) >> 1)));
-#else
     const uint32_t* table32 = (const uint32_t*) table;
     uint32_t tmp[2];
     const uint32_t low_high_selection_indices = (0x32103210 | ((q4 & 0x88888888) >> 1));
@@ -88,7 +73,6 @@ __device__ __forceinline__ int2 get_int_from_table_16(const int& q4, const int8_
         tmp[i] = __byte_perm(low, high, low_high_selection_indices >> shift);
     }
     return make_int2(__byte_perm(tmp[0], tmp[1], 0x6420), __byte_perm(tmp[0], tmp[1], 0x7531));
-#endif
 }
 #define ggml_cuda_dp4a(a, b, c) STRATA_DP4A((a), (b), (c))
 
@@ -2125,11 +2109,7 @@ struct IqGridWords {
 // #778: `__shared__ alignas(16)` does not compile for gfx1030 (HIP); the attribute after the declarator does, but nvcc
 // with MSVC as host does not take it.  Same layout either way.  #5795 / #5518: the int4 staging arrays of the expdec kernels
 // take the same form (ROCm 6.4 and Fedora's ROCm stopped there).
-#if defined(__HIPCC__)
-#define STRATA_SHARED_ALIGN16(T, name, ...) __shared__ T name[__VA_ARGS__] __attribute__((aligned(16)))
-#else
 #define STRATA_SHARED_ALIGN16(T, name, ...) __shared__ alignas(16) T name[__VA_ARGS__]
-#endif
 #define STRATA_SHARED_ALIGN16_U32(name, ...) STRATA_SHARED_ALIGN16(uint32_t, name, __VA_ARGS__)
 template<int TY, int NC, bool STAGE_GRID = kStageIqGrid<TY>, bool EXACT_N = false>
 __global__ void __launch_bounds__(128) mmvq_multi_kernel(const uint8_t* __restrict__ w, size_t row_bytes,
@@ -2832,11 +2812,7 @@ __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4*
 // gate/up: 16 sub-warps of 16 lanes, R rows each = 16 R rows per pass, `rb` rows per block (a multiple of 16 R; 2 n_ff
 // is one too, so a pass is whole or absent for the entire block).  Group stride as native_gu_multi_kernel.
 template<int TG, int R, int MINB>
-#if defined(__HIPCC__)
-__global__ void __launch_bounds__(256, MINB * 2) expdec_gu_kernel(
-#else
 __global__ void __launch_bounds__(256, MINB) expdec_gu_kernel(
-#endif
                                                                             const unsigned long long* __restrict__ grp_ptr,
                                                                             const int32_t* __restrict__ grp_start,
                                                                             const int32_t* __restrict__ n_groups,
@@ -3162,18 +3138,11 @@ __global__ void __launch_bounds__(256) swiglu_q8_1_entries_kernel(const float* _
                                                                   const int32_t* __restrict__ grp_start,
                                                                   const int32_t* __restrict__ n_groups, int n_ff,
                                                                   block_q8_1* __restrict__ hq) {
-#if defined(__HIPCC__)
-#pragma clang fp contract(off)
-#endif
     const long long lo = (long long) grp_start[0] * n_ff, hi = (long long) grp_start[*n_groups] * n_ff;
     for (long long i = lo + (long long) blockIdx.x * blockDim.x + threadIdx.x; i < hi;
          i += (long long) gridDim.x * blockDim.x) {
         const float g = gate[i];
-#if defined(__HIPCC__)
-        const float h = (g / (1.0f + __expf(-g))) * up[i];
-#else
         const float h = __fmul_rn(g / (1.0f + __expf(-g)), up[i]);
-#endif
         q8_1_store(h, hq, i);
     }
 }
@@ -3192,9 +3161,6 @@ __global__ void __launch_bounds__(512) native_gu_swiglu_kernel(const unsigned lo
                                                                const int32_t* __restrict__ ent_tok,
                                                                const block_q8_1* __restrict__ xq, NativeExpertLayout L,
                                                                block_q8_1* __restrict__ hq) {
-#if defined(__HIPCC__)
-#pragma clang fp contract(off)
-#endif
     const int ng = *n_groups;
     if ((int) blockIdx.y >= ng) return;
     STRATA_SHARED_ALIGN16_U32(s_grid_buf, IqGridWords<TG, STAGE_GRID>::value);
@@ -3241,11 +3207,7 @@ __global__ void __launch_bounds__(512) native_gu_swiglu_kernel(const unsigned lo
             for (int c = 0; c < GRP_NC; ++c) {
                 if (c < n && t == c) {
                     const float gg = gv[c] * sg, uu = uv[c] * su;
-#if defined(__HIPCC__)
-                    sh[c][sw] = (gg / (1.0f + __expf(-gg))) * uu;
-#else
                     sh[c][sw] = __fmul_rn(gg / (1.0f + __expf(-gg)), uu);
-#endif
                 }
             }
             __syncthreads();
@@ -3399,17 +3361,6 @@ __device__ void dq_q2_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     for (int j = 0; j < 8; ++j) {
         const int i = part * 8 + j;
         const int code = (x[b].qs[i / 4] >> ((i % 4) * 2)) & 3;
-#if defined(__HIPCC__)
-        // HIP compilers fold the half path's negative scale times +0 to +0 (HIP 5.7 on gfx1012, gfx1151 on ROCm
-        // 7.13 - PR #895, gfx1200/gfx1201 on ROCm 7.10 - #1474); the gating arch list only ever chased the newest
-        // report (#1540).  Preserve the scale's sign, as the FP32/CPU paths do: value-identical where the fold never happens.
-        if constexpr (std::is_same_v<dst_t, __half>) {
-            if (code == 1) {
-                yy[b * 64 + i] = __ushort_as_half(__half_as_ushort(x[b].d) & 0x8000u);
-                continue;
-            }
-        }
-#endif
         yy[b * 64 + i] = cvt<dst_t>(d * (float) (code - 1));
     }
 }
@@ -3878,9 +3829,6 @@ bool stage_tables_on() {
 bool tq_stage_on() {
     static const int env = [] { const char* v = std::getenv("STRATA_TQ_STAGE"); return v != nullptr && v[0] != '\0' ? (v[0] != '0' ? 1 : 0) : -1; }();
     if (env >= 0) return env == 1 && g_stage_grid;
-#if defined(__HIPCC__)
-    return false;
-#else
     if (!g_stage_grid) return false;
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
@@ -3893,16 +3841,12 @@ bool tq_stage_on() {
         per_dev[dev] = ok && maj * 10 + mnr < 61 ? 2 : 1;
     }
     return per_dev[dev] == 2;
-#endif
 }
 // Everywhere but cc 6.0 (tq_stage_on) the trellis kernels stage the codebook too, and the 160-dot gate/up rows are 8-lane rows (4 per
 // warp, 32 per block, row_dot_160_sub8) while the down rows are the staged 8-lane rows above: on an RTX 3060 (Gyro-M, 24 groups of one
 // token) gate/up 221 -> 140 us and down 182 -> 86 us.  Bitwise the same sums as before.  STRATA_TQ_STAGE=0 or STRATA_TQ_SUB8=0 turn it off
 // (CUDA only: the AMD builds keep the old kernels), STRATA_IQ_STAGE_GRID=0 as for every staged table.
 bool tq_sub8_on() {
-#if defined(__HIPCC__)
-    return false;
-#else
     static const bool on = [] {
         const char* v = std::getenv("STRATA_TQ_STAGE");
         if (v != nullptr && v[0] == '0') return false;
@@ -3910,7 +3854,6 @@ bool tq_sub8_on() {
         return !(v != nullptr && v[0] == '0');
     }();
     return on && g_stage_grid && !g_no_sub16_gu && !tq_stage_on();
-#endif
 }
 // row chunks per block of the staged trellis gate/up and down kernels (STRATA_TQ_ROWCH, default 4)
 int tq_row_chunks() {
@@ -3961,11 +3904,7 @@ void launch_mmvq(const uint8_t* W, size_t rb, const block_q8_1* X, float* y, int
 // Bitwise equal to native_gu_multi_kernel / native_down_multi_kernel (S26 harness, real UD-IQ4_XS expert blobs, T 1-3,
 // memcmp of every output): each row's lane sums and warp_sum are the same; a warp interleaves RPW rows (more loads in
 // flight) and reads the chunk's activation rows from LDS and, for IQ3_S, the grid table from LDS (the same values).
-#if defined(__HIPCC__)
-#define STRATA_NT_LOAD(p) __builtin_nontemporal_load(p)
-#else   // (opt-in S26 kernels, AMD-tuned: a CUDA build compiles them with plain loads)
 #define STRATA_NT_LOAD(p) (*(p))
-#endif
 template<bool NT> __device__ __forceinline__ int ld16i(const uint16_t* p) {
     if constexpr (NT) return (int) STRATA_NT_LOAD(p); else return (int) *p;
 }
@@ -4280,17 +4219,10 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
 // contraction off so the product cannot fuse into the first sum); h is still written (it is the scratch the old pair used)
 __global__ void s26_swiglu_q8_1_kernel(const float* __restrict__ gate, const float* __restrict__ up, float* __restrict__ h,
                                        block_q8_1* __restrict__ y, long long n) {
-#if defined(__HIPCC__)
-#pragma clang fp contract(off)
-#endif
     const long long i = (long long) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;   // n is a multiple of 32: whole warps only
     const float g = gate[i];
-#if defined(__HIPCC__)
-    const float xi = (g / (1.0f + __expf(-g))) * up[i];
-#else
     const float xi = __fmul_rn(g / (1.0f + __expf(-g)), up[i]);   // nvcc ignores the clang pragma: the product is rounded by hand, as swiglu_q8_1_entries_kernel does (#5100)
-#endif
     h[i] = xi;
     float amax = fabsf(xi), sum = xi;
 #pragma unroll
@@ -4744,9 +4676,6 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
 bool gu_swiglu_on() {
     static const int env = [] { const char* v = std::getenv("STRATA_GU_SWIGLU"); return v != nullptr ? (std::atoi(v) != 0 ? 1 : 0) : -1; }();
     if (env >= 0) return env != 0;
-#if defined(__HIPCC__)
-    return false;
-#else
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
@@ -4758,7 +4687,6 @@ bool gu_swiglu_on() {
         per_dev[dev] = ok && strata::sm12x_default(maj, mnr, strata::kGb10GuSwiglu) ? 2 : 1;
     }
     return per_dev[dev] == 2;
-#endif
 }
 template<int TG>
 bool launch_gu_swiglu(const NativeExpertLayout& L, int64_t gy, cudaStream_t s, const unsigned long long* grp_ptr,
@@ -4814,7 +4742,7 @@ void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, c
 // 0x7777 masks).  An item's int32 sum is the sum of the same int8 x int8 products, so every output is bit for bit
 // native_down_multi_kernel's (memcmp equal on all 48 layers of the Swift 1.5 IQ3_S pack, all 512 experts, 1-6
 // entries a group and T = 1..4 plans; native_expert_bench checks it against mode 0 and mode 8 by output hash).
-#if defined(STRATA_EXPERIMENTAL_SM60) && !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && \
+#if defined(STRATA_EXPERIMENTAL_SM60) && \
     !defined(STRATA_GPU_METAL)
 #define STRATA_DOWN_WS_BUILT 1   // the CUDA build with STRATA_EXPERIMENTAL_SM60 only
 #else
@@ -5888,7 +5816,6 @@ __global__ void __launch_bounds__(128) mmvq_slots_kernel(S slots, size_t row_byt
     if (lane == 0) at.y[row] = s;
 }
 
-#if !defined(__HIPCC__)
 // IQ3_S and IQ3_XXS rows for MmvqSlots::lanes (Inkling 2's cached experts; CUDA only).  mmvq_slots_kernel gives a
 // row a warp: a 2304-value row is 72 calls, so the third pass over the lanes keeps 8 of 32 busy.  Here a warp takes
 // R rows as one run of R x C calls (C = calls a row), lane p taking call 32 i + p of the run.  Row r's calls
@@ -5997,9 +5924,7 @@ __global__ void __launch_bounds__(128) mmvq_slots_iq3_kernel(S slots, size_t row
         if (q < rows && lane == 0) at.y[row0 + q] = v;
     }
 }
-#endif
 
-#if !defined(__HIPCC__)
 // mmvq_slots_kernel for MmvqSlots::lanes / MmvqIds::lanes (Inkling 2's cached experts, CUDA) in the formats whose
 // codebook stage_iq_grid puts in shared memory (IQ2_XXS, IQ2_XS, IQ2_S, IQ1_S, IQ1_M).  mmvq_slots_kernel reads the
 // codebook from global memory and gives a block 4 rows; here a block of 4 warps stages it once and each warp takes
@@ -6040,9 +5965,7 @@ bool slot_lanes_on() {
     }();
     return on;
 }
-#endif
 
-#if !defined(__HIPCC__)
 bool nvfp4_lanes_on() {
     static const bool on = [] {
         if (const char* v = std::getenv("STRATA_NVFP4_LANES"); v && *v) return v[0] != '0';
@@ -6450,13 +6373,11 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_kernel(MmvqIds ids, cons
             if (c < m) ids.y[(size_t) s_sl[c] * ids.y_stride + row] = s8[c];
     }
 }
-#endif
 
 template<typename S>
 void slots_of(int t, const S& slots, int count, int n_in, int n_out, void* stream) {
     const size_t rb = iq_row_bytes(t, n_in);
     const dim3 grid((unsigned) ((n_out + 3) / 4), (unsigned) count), block(32, 4);
-#if !defined(__HIPCC__)
     if (t == 40 && slots.lanes && !g_old_kernels && nvfp4_lanes_on() && n_in % 64 == 0) {
         const int C = n_in / 32;
         if (C % 32 != 0 && C % 8 == 0) {
@@ -6474,8 +6395,6 @@ void slots_of(int t, const S& slots, int count, int n_in, int n_out, void* strea
             return;
         }
     }
-#endif
-#if !defined(__HIPCC__)
     if ((t == 21 || t == 18) && slots.lanes && !g_old_kernels && iq3_lanes_on()) {
         constexpr int R = 4;   // 72 calls a 2304 row: 4 rows are 9 full passes over the lanes
         const dim3 g4((unsigned) ((n_out + 4 * R - 1) / (4 * R)), (unsigned) count);
@@ -6484,8 +6403,6 @@ void slots_of(int t, const S& slots, int count, int n_in, int n_out, void* strea
         check("iq_mmvq_slots");
         return;
     }
-#endif
-#if !defined(__HIPCC__)
     if ((t == 16 || t == 17 || t == 22 || t == 29 || t == 19) && slots.lanes && !g_old_kernels && g_stage_grid &&
         slot_lanes_on()) {
         const dim3 g8((unsigned) ((n_out + 4 * kLaneRows - 1) / (4 * kLaneRows)), (unsigned) count);
@@ -6500,7 +6417,6 @@ void slots_of(int t, const S& slots, int count, int n_in, int n_out, void* strea
         check("iq_mmvq_slots");
         return;
     }
-#endif
     switch (t) {
 #define STRATA_MMVQ(T) case T: mmvq_slots_kernel<T, S><<<grid, block, 0, (cudaStream_t) stream>>>(slots, rb, n_in, n_out); break;
         STRATA_MMVQ_FMTS(STRATA_MMVQ)
@@ -6516,17 +6432,12 @@ void iq_mmvq_slots(int t, const MmvqSlots& slots, int count, int n_in, int n_out
 }
 
 void iq_mmvq_ids_group(const int32_t* ids, int count, void* group_buf, void* stream) {
-#if !defined(__HIPCC__)
     if (!group_buf || count < 2 || count > 64 || g_old_kernels || !ids_group_on()) return;
     ids_group_kernel<<<1, 64, 0, (cudaStream_t) stream>>>(ids, count, (IdsGroups*) group_buf);
     check("iq_mmvq_ids_group");
-#else
-    (void) ids; (void) count; (void) group_buf; (void) stream;
-#endif
 }
 
 void iq_mmvq_ids(int t, const MmvqIds& ids, int count, int n_in, int n_out, void* stream) {
-#if !defined(__HIPCC__)
     if (ids.group_buf && count >= 2 && count <= 64 && !g_old_kernels && ids_group_on() &&
         ids.x_stride % sizeof(block_q8_1) == 0 &&
         (t == 16 || t == 17 || t == 18 || t == 19 || t == 21 || t == 22 || t == 29 || t == 40)) {
@@ -6577,7 +6488,6 @@ void iq_mmvq_ids(int t, const MmvqIds& ids, int count, int n_in, int n_out, void
         check("iq_mmvq_ids");
         return;
     }
-#endif
     slots_of(t, ids, count, n_in, n_out, stream);
 }
 
@@ -6763,15 +6673,9 @@ size_t native_expert_scratch_bytes(int64_t cap, int64_t n_ff) {
 #else
 #define STRATA_EXP_LAYOUTS 0
 #endif
-#if defined(STRATA_HIP_GFX906)
-constexpr int kExpModeDefault = 7;
-constexpr int kExpFallback = 2;   // modes 5-8 on a format without an LDS kernel: R2
-constexpr bool kExpLds16 = false; // IQ2_XXS gate/up: R2 as measured on gfx906
-#else
 constexpr int kExpModeDefault = 0;
 constexpr int kExpFallback = 0;   // ... the CUDA layout (V100, IQ2_XXS gate/up: R2 183 us vs 113)
 constexpr bool kExpLds16 = true;  // IQ2_XXS gate/up in LDS too
-#endif
 #if STRATA_EXP_LAYOUTS
 // ---- AMD layouts for the grouped native experts (STRATA_EXP_MODE; 0 = the CUDA one above).
 // 1 (W64): a row per 64-lane wavefront - 4x the wavefronts, ~1-2 calls per lane, a 64-lane butterfly.
@@ -6785,12 +6689,7 @@ __device__ __forceinline__ float row_dot64(const uint8_t* row, const block_q8_1*
         const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
         s += F::dot(row, x + kbx * (F::qk / 32), kbx, iqs);
     }
-#if defined(__HIPCC__)
-#pragma unroll
-    for (int o = 32; o > 0; o >>= 1) s += __shfl_xor(s, o, 64);
-#else
     __trap();   // a 64-lane wavefront: mode 1 is gfx906's only
-#endif
     return s;
 }
 template<int TY>
@@ -7603,11 +7502,7 @@ __global__ void __launch_bounds__(256) native_gu_fused_kernel(const unsigned lon
         __syncthreads();
         if (warp < cn) {   // swiglu_entries_kernel + quantize_q8_1_kernel, one block of 32 h values per entry
             const float gg = res[warp][lane] * s_gate, uu = res[warp][32 + lane] * s_up;
-#if defined(__HIPCC__)
-            const float xi = (gg / (1.0f + __expf(-gg))) * uu;
-#else
             const float xi = __fmul_rn(gg / (1.0f + __expf(-gg)), uu);
-#endif
             float amax = fabsf(xi), sum = xi;
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) {
@@ -7629,21 +7524,14 @@ __global__ void __launch_bounds__(256) native_gu_fused_kernel(const unsigned lon
 //   - gfx1100 RX 7900 XT IQ2_XS: gen128 94.4 -> 96.9 tps (+2.6% decode, 128/128 bit-identical).
 // STRATA_GFX1151_EXP8=0 (or STRATA_GFX11_EXP8=0 / STRATA_GFX11_DEFAULTS=0 on discrete gfx11) keeps the old layout.
 bool gfx1151_exp8(int dev) {
-#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
-    return strata::kernels::hip_unsloth::hip_exp8_auto_enabled(dev);
-#else
     (void) dev;
     return false;
-#endif
 }
 int g_exp_mode = -1;   // native_expert_set_mode (the bench); -1 = STRATA_EXP_MODE, else the card's default
 int exp_mode() {
     static const int m = [] { const char* v = std::getenv("STRATA_EXP_MODE"); return v ? std::atoi(v) : -1; }();
     if (g_exp_mode >= 0) return g_exp_mode;
     if (m >= 0) return m;
-#if defined(STRATA_HIP_GFX906)
-    return kExpModeDefault;
-#else
     // Mode 8 keeps the grid and the group's activations in shared memory with SwiGLU + q8_1 fused.  Volta can opt in;
     // GB10 takes it with the sm_121 defaults (IQ3_S, fixed 512-token MTP workload, 8 balanced pairs: decode +11.7%
     // paired median, 6/8 wins, identical output).  Every other CUDA card keeps the CUDA layout.
@@ -7676,11 +7564,10 @@ int exp_mode() {
         per_dev[dev] = 1 + ((major == 7 && minor == 0 && sm70 != nullptr && std::atoi(sm70) != 0) || p100 || p40 || gb10 ? 8 : turing ? 4 : kExpModeDefault);
     }
     return per_dev[dev] - 1;
-#endif
 }
 #endif
 int g_exp_phase = 0;   // the bench: 0 all, 1 gate/up + swiglu + quantize only, 2 down only, 3 gate/up only
-#if STRATA_EXP_LAYOUTS && !defined(__HIPCC__)
+#if STRATA_EXP_LAYOUTS
 // The down projection's mode on Turing's default: mode 4 is slower than the CUDA layout once groups have 3+ entries
 // (12 x 3: 36.5 -> 40.8 us, 16 x 4: 56.9 -> 68.9) - windows of 4+ tokens (cap_groups > 30) keep mode 0 there.
 int sm75_down_em(int em0, int64_t cap_groups) {
@@ -7716,22 +7603,7 @@ int i8_switch_raw() {
 int i8_switch_state() { return strata::kernels::i8_switch_effective(i8_switch_raw(), g_i8_mmq_free.load(std::memory_order_relaxed)); }
 // the current device's gcnArchName, read once per device (a HIP card; "" on a CUDA card)
 const char* i8_device_gcn() {
-#if defined(__HIPCC__)
-    static std::mutex mu;
-    static char names[16][64];
-    static bool done[16];
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) return "";
-    std::lock_guard<std::mutex> lk(mu);
-    if (!done[dev]) {
-        cudaDeviceProp p{};
-        if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) std::snprintf(names[dev], sizeof(names[dev]), "%s", p.gcnArchName);
-        done[dev] = true;
-    }
-    return names[dev];
-#else
     return "";
-#endif
 }
 // TUNE-0216: the Volta rule of the int8 kernels (i8_expert_rule.hpp, i8_tile_two_blocks; the global grid of I8Smem GG) - on for a compute capability 7.0 card unless
 // STRATA_I8_SM70=0; the multiprocessor's shared memory and the per-block reservation read once per device.  A HIP card: off.
@@ -7740,9 +7612,6 @@ struct I8Volta {
     size_t smem_sm = 0, reserved = 0;
 };
 I8Volta i8_volta() {
-#if defined(__HIPCC__)
-    return {};
-#else
     static const int sw = strata::kernels::i8_switch_parse(std::getenv("STRATA_I8_SM70"));
     static std::mutex mu;
     static I8Volta per[64];
@@ -7760,7 +7629,6 @@ I8Volta i8_volta() {
         per[dev] = {strata::cc_of(major, minor) == 70 && sm > 0, (size_t) sm, (size_t) res};
     }
     return per[dev];
-#endif
 }
 }  // namespace
 
@@ -7773,12 +7641,7 @@ NativeExpertI8Launch native_expert_i8_last_launch() noexcept {
 }
 
 int native_expert_i8_probe_launch(size_t bytes) noexcept {
-#if !defined(__HIPCC__)
     return i8_smem_launches(bytes) ? 1 : 0;
-#else
-    (void) bytes;
-    return -1;
-#endif
 }
 
 bool native_expert_i8_prompt(const NativeExpertLayout& L, int64_t group_entries) noexcept {
@@ -7794,15 +7657,11 @@ void native_expert_i8_set_mmq_free() noexcept { g_i8_mmq_free.store(true, std::m
 // card and a HIP card: false (no size limit).
 bool native_expert_i8_floor_gated() noexcept {
     if (i8_switch_raw() != -1 || !g_i8_mmq_free.load(std::memory_order_relaxed)) return false;   // before any device query
-#if !defined(__HIPCC__)
     int dev = 0, major = 0, minor = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) return false;
     cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
     cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
     return major == 6 && minor == 0;
-#else
-    return false;
-#endif
 }
 
 // OWN-I8 few-rows route: STRATA_I8_FEWROWS read once (not set = the card's class default, 0 = off, N = a limit of N rows per expert); the class default asks the
@@ -7811,13 +7670,11 @@ int native_expert_i8_few_rows_limit() noexcept {
     static const char* const text = std::getenv("STRATA_I8_FEWROWS");
     if (i8_switch_state() == 0) return 0;
     int major = 0, minor = 0;
-#if !defined(__HIPCC__)
     int dev = 0;
     if (cudaGetDevice(&dev) == cudaSuccess) {
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
     }
-#endif
     return i8_fewrows_limit(text, i8_fewrows_class_default(major, minor));
 }
 
@@ -7884,11 +7741,7 @@ void native_expert_i8(const NativeExpertLayout& L, const unsigned long long* grp
     if (tm <= 0) tm = (avg >= 96 && b_ok) ? 8 : (int) std::max<int64_t>(2, std::min<int64_t>(4, (avg + 8) / 16));
     const I8Volta vo = i8_volta();
     // tile 5: the Volta tensor-core form (i8h_volta.cuh; bit-identical output), on a compute capability 7.0 card for the formats it covers
-#if defined(__HIPCC__)
-    const bool h_ok = false;   // (i8h_volta.cuh is CUDA only: i8_volta() is off on HIP)
-#else
     const bool h_ok = vo.on && i8h_type(L.gu_type) && i8h_type(L.d_type) && L.n_ff % 32 == 0 && L.n_embd % 64 == 0;
-#endif
     if (tm == 5 && !h_ok) tm = 4;
     if (tm != 5) tm = tm <= 2 ? 2 : tm == 3 ? 3 : tm >= 8 && b_ok && i8_tile8_type(L.gu_type) && i8_tile8_type(L.d_type) ? 8 : 4;   // (the K-quants and Q5_1 have no tile 8)
     // Volta (i8_expert_rule.hpp, i8_tile_two_blocks): the big-grid formats read their grid from global memory, and the pick is lowered to the largest tile that keeps two blocks
@@ -8014,23 +7867,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     static const bool v2k = [] {
         const char* v = std::getenv("STRATA_EXPERT_V2K");
         if (v != nullptr && v[0] != '\0') return v[0] == '1';
-#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
-        int dev = 0;
-        cudaDeviceProp p;
-        const bool ok = cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess;
-        const bool g12 = ok && strata::kernels::gfx_arch_is_gfx12(p.gcnArchName);
-#if defined(_WIN32)
-        // round 0215 (Strix Halo, Windows gfx1151, UD-Q4_K_XL, DFlash2 serve, 16 request pairs): window time -4.0 % (16 of 16 pairs faster,
-        // mean x1.040, range x1.020-1.056, the same window and token count in every pair); STRATA_EXPERT_V2K=0 turns it off
-        const bool strix = ok && strata::kernels::gfx_arch_is_gfx1151(p.gcnArchName);
-#else
-        const bool strix = false;
-#endif
-        (void) cudaGetLastError();
-        return g12 || strix;
-#else
         return false;
-#endif
     }();
     // Qwen3.6-35B-A3B (n_embd 2048, n_ff 512, Q4_K / Q5_K gate+up, Q5_K down): the same kernels, the geometry only sizes the grid
     const bool q36geo = L.n_embd == 2048 && L.n_ff == 512 && L.d_type == 13;
@@ -8070,13 +7907,9 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     const int gu_rows = gu_sub16_rows ? 16 : GU_ROWS;
     const dim3 ggu((unsigned) ((2 * L.n_ff + gu_rows - 1) / gu_rows), (unsigned) gy);
 #if STRATA_EXP_LAYOUTS
-#if defined(STRATA_HIP_GFX906)
-    const int em0 = exp_mode();
-#else
     // CUDA: the AMD layouts launch a block row per possible group, so a call that strides (a verify window's PCIe
     // call, grid_groups 1..cap) keeps the CUDA layout: V100, 0 groups 11.3 vs 6.5 us, 1 group of 2 29.6 vs 21.3
     const int em0 = (grid_groups > 0 && grid_groups < cap_groups) ? 0 : exp_mode();
-#endif
 #endif
 #if STRATA_EXP_LAYOUTS
     const bool fused_gu = !nib_layout(L) && L.had_block == 0 && em0 == 8 && L.n_embd <= 4096 &&
@@ -8192,14 +8025,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     check("native_expert_grouped/gu");
     if (g_exp_phase == 3) return;   // the bench: gate/up only
     const long long nh = (long long) cap_entries * L.n_ff;
-#if defined(STRATA_HIP_GFX906)
-    // gfx906: the separate SwiGLU and q8_1 passes stay the default (the A/B baseline); the RDNA one-pass
-    // kernel (bitwise the same) with STRATA_HIP_SWIGLU_FUSED=1
-    static const bool sw_fused = env_on("STRATA_HIP_SWIGLU_FUSED");
-    const bool sw_v1 = v1 || !sw_fused;
-#else
     const bool sw_v1 = v1;
-#endif
     // APR: Hadamard-folded down weights take the rotated h, so h exists as floats first (the separate passes)
     if (sw_v1 || L.had_block > 0) {
         swiglu_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, nh);
@@ -8451,7 +8277,6 @@ int hash_slots(const LayerVram& L, const unsigned long long* slot_ptrs, int64_t 
 // On HIP the same kernel runs on RDNA3/RDNA4's matrix cores (v_wmma_f32_16x16x16_f16, wave32) through the few
 // nvcuda::wmma calls below, written for the two lane layouts; the tiles that fit 64 KiB of LDS (WK 128) only, which
 // there take IQ4_NL, NVFP4 and Q2_0 rows of any whole 128s and Q8_0's.
-#if !defined(__HIPCC__)
 #include <mma.h>
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700   // the sm_60 pass of a multi-arch build has no nvcuda::wmma (the host never launches these there)
 #define STRATA_WG_TC 1
@@ -8459,89 +8284,6 @@ int hash_slots(const LayerVram& L, const unsigned long long* slot_ptrs, int64_t 
 #define STRATA_WG_TC 0
 #endif
 #define STRATA_WG_NS nvcuda
-#else
-// The device pass's architectures with the instructions: the list gfx_arch.hpp's gfx_arch_is_gfx11_wmma /
-// gfx_arch_is_gfx12_wmma match at run time (another AMD card keeps the BLAS path and compiles the kernel empty).
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || \
-    defined(__gfx1151__)
-#define STRATA_WG_TC 1
-#define STRATA_WG_GFX12 0
-#elif defined(__gfx1200__) || defined(__gfx1201__)
-#define STRATA_WG_TC 1
-#define STRATA_WG_GFX12 1
-#else
-#define STRATA_WG_TC 0
-#endif
-#define STRATA_WG_NS strata_wg_hip
-#if STRATA_WG_TC
-// 16 x 16 x 16 halves to FP32.  A wave's lane l holds row l % 16 of A (row-major) and column l % 16 of B (col-major),
-// read the same way: on gfx11 all 16 values of K (lanes l and l + 16 the same), on gfx12 the 8 values from
-// (l / 16) * 8.  Its 8 sums are D[2 i + l / 16][l % 16] on gfx11 and D[(l / 16) * 8 + i][l % 16] on gfx12.
-namespace strata_wg_hip::wmma {
-struct matrix_a {};
-struct matrix_b {};
-struct accumulator {};
-struct row_major {};
-struct col_major {};
-enum layout_t { mem_row_major };
-#if STRATA_WG_GFX12
-typedef _Float16 wg_hv __attribute__((ext_vector_type(8)));
-#else
-typedef _Float16 wg_hv __attribute__((ext_vector_type(16)));
-#endif
-typedef float wg_fv __attribute__((ext_vector_type(8)));
-template <class Use, int M, int N, int K, class T = float, class L = void>
-struct fragment {
-    wg_hv x;
-};
-template <int M, int N, int K, class T, class L>
-struct fragment<accumulator, M, N, K, T, L> {
-    wg_fv x;
-};
-__device__ __forceinline__ int wg_lane() { return (int) (threadIdx.x & 31); }
-template <int M, int N, int K, class T>
-__device__ __forceinline__ void fill_fragment(fragment<accumulator, M, N, K, T>& f, float v) {
-#pragma unroll
-    for (int i = 0; i < 8; ++i) f.x[i] = v;
-}
-// (A row-major and B col-major: both a lane's row l % 16 of the pointer)
-template <class Use, class L>
-__device__ __forceinline__ void load_matrix_sync(fragment<Use, 16, 16, 16, __half, L>& f, const __half* p, unsigned ld) {
-    const int l = wg_lane();
-    // (16-byte reads: the tiles' rows and steps are whole 16 bytes)
-#if STRATA_WG_GFX12
-    const uint4 q = *reinterpret_cast<const uint4*>(p + (size_t) (l % 16) * ld + (l / 16) * 8);
-    __builtin_memcpy(&f.x, &q, sizeof f.x);
-#else
-    const uint4* r = reinterpret_cast<const uint4*>(p + (size_t) (l % 16) * ld);
-    const uint4 q[2] = {r[0], r[1]};
-    __builtin_memcpy(&f.x, q, sizeof f.x);
-#endif
-}
-template <class LA, class LB>
-__device__ __forceinline__ void mma_sync(fragment<accumulator, 16, 16, 16, float>& d, const fragment<matrix_a, 16, 16, 16, __half, LA>& a,
-                                         const fragment<matrix_b, 16, 16, 16, __half, LB>& b,
-                                         const fragment<accumulator, 16, 16, 16, float>& c) {
-#if STRATA_WG_GFX12
-    d.x = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a.x, b.x, c.x);
-#else
-    d.x = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a.x, b.x, c.x);
-#endif
-}
-__device__ __forceinline__ void store_matrix_sync(float* p, const fragment<accumulator, 16, 16, 16, float>& f, unsigned ld, layout_t) {
-    const int l = wg_lane();
-#pragma unroll
-    for (int i = 0; i < 8; ++i) {
-#if STRATA_WG_GFX12
-        p[(size_t) ((l / 16) * 8 + i) * ld + l % 16] = f.x[i];
-#else
-        p[(size_t) (2 * i + l / 16) * ld + l % 16] = f.x[i];
-#endif
-    }
-}
-}  // namespace strata_wg_hip::wmma
-#endif
-#endif
 namespace strata::kernels {
 namespace {
 constexpr int WG_BM = 64, WG_BN = 128, WG_THREADS = 256, WG_XK = 128, WG_MT = 4;
@@ -8707,7 +8449,6 @@ __global__ void __launch_bounds__(WG_THREADS) gemm_iq_f16_grouped_kernel(int ty,
 #endif
 }
 
-#if !defined(__HIPCC__)   // (CUDA only)
 // ---- STRATA_PF_WMMA2=1 (opt-in): IQ2_S gate/up and IQ4_NL down, tiled like a Volta MoE kernel in the
 // PR author's own unpublished llama.cpp patches.
 // A block: W2_RB = 128 weight rows of one expert x W2_CB = 64 of its sorted rows, K stages of W2_KT = 64. Thread t dequantizes
@@ -8927,30 +8668,11 @@ bool w2_on() {
     static const bool v = [] { const char* e = std::getenv("STRATA_PF_WMMA2"); return e && e[0] == '1'; }();
     return v;
 }
-#else
-// The current card has the instructions the device pass built the tiles for, and LDS for `bytes` a block
-bool wg_card(size_t bytes) {
-    // a device's, in one word: 0 not yet asked, -1 no instructions, else its LDS a block (read by any thread at once)
-    static std::atomic<long long> known[64];
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
-    long long v = known[dev].load(std::memory_order_acquire);
-    if (v == 0) {
-        cudaDeviceProp p;
-        const bool ok = cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
-                        (gfx_arch_is_gfx11_wmma(p.gcnArchName) || gfx_arch_is_gfx12_wmma(p.gcnArchName)) && p.sharedMemPerBlock > 0;
-        v = ok ? (long long) p.sharedMemPerBlock : -1;
-        known[dev].store(v, std::memory_order_release);
-    }
-    return v > 0 && bytes <= (size_t) v;
-}
-#endif
 }  // namespace
 
 bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out, int K, const void* X, int ldx,
                          const int32_t* bounds, int n_experts, int max_rows, float* Y, int ldy, void* stream) {
     if (n_out % WG_BN != 0 || n_experts <= 0 || max_rows <= 0 || ldy % 4 != 0) return false;
-#if !defined(__HIPCC__)
     {   // the tiles are tensor-core kernels: a pre-Volta card has no body for them (the sm_60 pass compiles them empty)
         int cur = 0, major = 0;
         if (cudaGetDevice(&cur) != cudaSuccess || cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, cur) != cudaSuccess ||
@@ -8975,28 +8697,16 @@ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out, 
             return cudaGetLastError() == cudaSuccess;
         }
     }
-#endif
     const bool q20 = ty == 42;
-#if !defined(__HIPCC__)
     const bool nl = ty == 20 && K % 256 != 0;   // IQ4_NL down (K=640): there is no WK=256 path for this K
     const bool nv4 = ty == 40 && K % 256 != 0;   // NVFP4 down (Inkling 2's K=1,152): the same
     constexpr bool q80 = false;
-#else
-    // RDNA: the WK 128 lanes for any K of whole 128s (the WK 256 tile does not fit the LDS), and Q8_0's lane: Inkling 2
-    // Mini's experts (gate|up K = 2,304, down K = 1,152) are IQ4_NL or Q8_0
-    const bool nl = ty == 20, nv4 = ty == 40, q80 = ty == 8;
-#endif
     if (q20 || nl || nv4 || q80 ? K % 128 != 0 : (K % 256 != 0 || !dq_supported(ty))) return false;
     const size_t row_bytes = iq_row_bytes(ty, K);
     const int mt = (max_rows + WG_MT * WG_BM - 1) / (WG_MT * WG_BM);   // row chunks per expert
     const dim3 grid((unsigned) (n_out / WG_BN), (unsigned) (n_experts * mt));
     cudaStream_t s = (cudaStream_t) stream;
     auto smem = [](int wk) { return (size_t) WG_BN * (wk + 8) * 2 + (size_t) WG_BM * (WG_XK + 8) * 2; };
-#if defined(__HIPCC__)
-    // RDNA3/RDNA4 only, and a tile that fits the LDS of a block (64 KiB: the WK 256 tiles' 85,000 bytes do not); the
-    // dynamic LDS needs no attribute below 64 KiB
-    if (!wg_card(smem(q20 || nl || nv4 || q80 ? 128 : 256))) return false;
-#else
     // the shared-memory attribute belongs to the current device, so it is set on each card: with one flag for the
     // process a layer split's second card launched without it and the prompt stopped ("the WMMA expert tiles could not launch")
     static bool attr[64];
@@ -9010,7 +8720,6 @@ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out, 
                              (int) smem(128));
         attr[dev] = true;
     }
-#endif
     if (q20)
         gemm_iq_f16_grouped_kernel<128, true><<<grid, WG_THREADS, smem(128), s>>>(ty, (const uint8_t*) W, expert_bytes, row_bytes, K,
                                                                                  (const __half*) X, ldx, bounds, mt, Y, ldy);
@@ -9020,11 +8729,6 @@ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out, 
     else if (nv4)
         gemm_iq_f16_grouped_kernel<128, false, false, true><<<grid, WG_THREADS, smem(128), s>>>(
             ty, (const uint8_t*) W, expert_bytes, row_bytes, K, (const __half*) X, ldx, bounds, mt, Y, ldy);
-#if defined(__HIPCC__)
-    else if (q80)
-        gemm_iq_f16_grouped_kernel<128, false><<<grid, WG_THREADS, smem(128), s>>>(ty, (const uint8_t*) W, expert_bytes, row_bytes, K,
-                                                                                  (const __half*) X, ldx, bounds, mt, Y, ldy);
-#endif
     else
         gemm_iq_f16_grouped_kernel<256, false><<<grid, WG_THREADS, smem(256), s>>>(ty, (const uint8_t*) W, expert_bytes, row_bytes, K,
                                                                                   (const __half*) X, ldx, bounds, mt, Y, ldy);
@@ -9032,15 +8736,3 @@ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out, 
 }
 
 }  // namespace strata::kernels
-#if defined(STRATA_HIP_GFX906)   // (i8_mma.cu is empty there; the other HIP builds have it on RDNA3 / RDNA4)
-namespace strata::kernels {
-bool gemm_iq_i8_takes(int, int) { return false; }
-void gemm_iq_i8_turing(bool) {}
-void gemm_iq_i8_allow(int, bool) {}
-void gemm_iq_i8_quantize(const float*, const int32_t*, int64_t, int64_t, int, void*, void*) {}
-bool gemm_iq_i8_grouped(int, const void*, size_t, int, int, const void*, int64_t, const int32_t*, int, int, const int32_t*, float*,
-                        int64_t, void*, const int32_t*, const int64_t*) {
-    return false;
-}
-}  // namespace strata::kernels
-#endif

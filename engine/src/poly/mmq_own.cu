@@ -40,9 +40,6 @@
 #endif
 
 #include "strata/kernels/iq_kernels.hpp"
-#if defined(GGML_USE_HIP) || defined(STRATA_USE_HIP) || defined(__HIPCC__)
-#include "strata/kernels/gfx_arch.hpp"
-#endif
 
 #include <cublas_v2.h>
 #include <cuda_fp16.h>
@@ -53,9 +50,6 @@
 #include <stdexcept>
 #include <string>
 
-#if defined(GGML_USE_HIP) || defined(STRATA_USE_HIP) || defined(__HIPCC__)
-#define STRATA_MMQ_OWN_HIP 1
-#endif
 
 namespace strata::poly {
 namespace {

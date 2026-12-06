@@ -13,7 +13,7 @@
 
 namespace {
 constexpr int D = 128;
-#if !defined(__HIPCC__) && defined(VOLTA_MMA_AVAILABLE)
+#if defined(VOLTA_MMA_AVAILABLE)
 // Volta has no BF16: the hi/lo residual pairs are carried in FP16 halves instead (11+11 mantissa bits,
 // more than BF16's 8+8, inside FP16's narrower exponent range; this kernel's operands stay well within it).
 using bf16 = __half;
@@ -21,7 +21,7 @@ using bf16 = __half;
 using bf16      = nv_bfloat16;
 #endif
 
-#if !defined(__HIPCC__) && defined(VOLTA_MMA_AVAILABLE)
+#if defined(VOLTA_MMA_AVAILABLE)
 // The kernel body reads a residual pair back through the BF16 intrinsic; give the same call the FP16
 // meaning for the __half elements the Volta arm stores (this overload hides the BF16 one inside the TU).
 static __device__ __forceinline__ float __bfloat162float(__half h) { return __half2float(h); }
@@ -31,7 +31,7 @@ template <int R, int C> struct matrix {
     bf16 hi[R * C], lo[R * C];
 
     static __device__ __forceinline__ int index(int r, int c) {
-#if defined(GGML_USE_HIP) || (!defined(__HIPCC__) && defined(VOLTA_MMA_AVAILABLE))
+#if (defined(VOLTA_MMA_AVAILABLE))
         return r * C + c;
 #else
         return 2 * ggml_cuda_mma::swizzle<C / 2, nv_bfloat162>(r * (C / 2) + c / 2, r) + c % 2;
@@ -42,7 +42,7 @@ template <int R, int C> struct matrix {
 #ifdef GGML_USE_MUSA
         store(r, c, x.x);
         store(r, c + 1, x.y);
-#elif !defined(__HIPCC__) && defined(VOLTA_MMA_AVAILABLE)
+#elif defined(VOLTA_MMA_AVAILABLE)
         const int   i                    = index(r, c);
         const auto  h                    = __float22half2_rn(x);
         const float2 rounded             = __half22float2(h);
@@ -60,7 +60,7 @@ template <int R, int C> struct matrix {
     }
 
     __device__ __forceinline__ void store(int r, int c, float x) {
-#if !defined(__HIPCC__) && defined(VOLTA_MMA_AVAILABLE)
+#if defined(VOLTA_MMA_AVAILABLE)
         const int   i = index(r, c);
         const __half h = __float2half_rn(x);
         hi[i]          = h;
@@ -92,11 +92,7 @@ template <int C, int V> struct alignas(128) shared {
 #if defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || \
     (!defined(__HIPCC__) && defined(VOLTA_MMA_AVAILABLE))
 using namespace ggml_cuda_mma;
-#ifdef GGML_USE_HIP
-using acc    = tile<16, 16, float, DATA_LAYOUT_J_MAJOR>;
-using a_tile = tile<16, 8, nv_bfloat162, DATA_LAYOUT_I_MAJOR_MIRRORED>;
-using b_tile = a_tile;
-#elif !defined(__HIPCC__) && defined(VOLTA_MMA_AVAILABLE)
+#if defined(VOLTA_MMA_AVAILABLE)
 // Volta arm: the pinned helpers only know ldmatrix (sm_75+) and wmma, so this tile layer is local.
 // A warp runs four independent m8n8k4 products, one per quad-pair (lanes 4q..4q+3 and 16+4q..16+4q+3;
 // thread j = (lane & 3) + 4 * (lane >> 4) within the pair). acc is a logical 16x16 of four quad-pair
@@ -152,15 +148,7 @@ template <class tile_t, bool TRANS, int R, int C>
 __device__ __forceinline__ tile_t load(const matrix<R, C> & m, int row, int col, bool low) {
     tile_t       t;
     const bf16 * data = low ? m.lo : m.hi;
-#ifdef GGML_USE_HIP
-#pragma unroll
-    for (int i = 0; i < tile_t::ne; ++i) {
-        const int  r = row + tile_t::get_i(i), c = col + 2 * tile_t::get_j(i);
-        const bf16 x = data[TRANS ? m.index(c, r) : m.index(r, c)];
-        const bf16 y = data[TRANS ? m.index(c + 1, r) : m.index(r, c + 1)];
-        t.x[i]       = __float22bfloat162_rn(make_float2(__bfloat162float(x), __bfloat162float(y)));
-    }
-#elif !defined(__HIPCC__) && defined(VOLTA_MMA_AVAILABLE)
+#if defined(VOLTA_MMA_AVAILABLE)
     // Plain row-major smem and a per-thread fragment gather: quad-pair q takes the A rows / B columns of
     // its own quadrant (A strides 8 rows, B strides 8 columns of the 16x16 tile), thread j of the pair
     // carrying row/column base+j. Along k, the plain load takes 4 consecutive halves of a matrix row and
@@ -215,15 +203,9 @@ __device__ __forceinline__ void product(acc & c, const matrix<AR, AC> & a, const
 
 template <int R, int C> __device__ __forceinline__ void store(matrix<R, C> & m, const acc & x, int r, int c) {
 #pragma unroll
-#ifdef GGML_USE_HIP
-    for (int i = 0; i < acc::ne; ++i) {
-        m.store(r + acc::get_i(i), c + acc::get_j(i), x.x[i]);
-    }
-#else
     for (int i = 0; i < acc::ne; i += 2) {
         m.store2(r + acc::get_i(i), c + acc::get_j(i), make_float2(x.x[i], x.x[i + 1]));
     }
-#endif // GGML_USE_HIP
 }
 #endif // defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3))
 
@@ -235,7 +217,7 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
     (!defined(__HIPCC__) && defined(VOLTA_MMA_AVAILABLE))
     static_assert(ggml_cuda_get_physical_warp_size() == 32, "GDN MMA requires 32-lane warps");
     constexpr int WARPS = 8;
-#if defined(GGML_USE_HIP) || (!defined(__HIPCC__) && defined(VOLTA_MMA_AVAILABLE))
+#if (defined(VOLTA_MMA_AVAILABLE))
     constexpr int N = 16;
 #else
     constexpr int N = 8;

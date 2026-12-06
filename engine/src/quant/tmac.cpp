@@ -411,9 +411,6 @@ bool tmac_isa_ok(TmacIsa isa) noexcept {
     case TmacIsa::Avx512Bw: return c.avx512;
     case TmacIsa::Avx512Vbmi: return c.avx512_vbmi;
 #endif
-#ifdef STRATA_QUANT_ARM_TIERS
-    case TmacIsa::Neon: return c.neon && c.dotprod;
-#endif
     default: return false;
     }
 }
@@ -589,11 +586,6 @@ void tmac_build_lut(const float* x, int k, int group_size, uint8_t* lut, float* 
 #ifdef STRATA_QUANT_X86_TIERS
     if (isa != TmacIsa::Scalar && tmac_isa_ok(TmacIsa::Avx2)) {
         tmac_detail::build_lut_avx2(x, k, group_size, lut, lut_scales, x_sums);
-        return;
-    }
-#elif defined(STRATA_QUANT_ARM_TIERS)
-    if (isa == TmacIsa::Neon && tmac_isa_ok(TmacIsa::Neon)) {
-        tmac_detail::build_lut_neon(x, k, group_size, lut, lut_scales, x_sums);
         return;
     }
 #else
