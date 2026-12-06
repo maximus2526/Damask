@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "engine": {
+    "name": "Damask Engine",
+    "repo": "https://github.com/maximus2526/Damask",
+    "exe_url": "https://github.com/maximus2526/Damask/releases/download/v1.1.0/strata-poly.exe",
+    "exe_path": "bin/strata-poly.exe",
+    "start": "win\\start-damask.cmd",
+    "stop": "win\\stop-damask.cmd"
+  },
+  "model_dirs": ["C:\\PolyStrata-data\\models", "models", "D:\\Models", "D:\\PolyStrata\\models"],
+  "models": [
+    {
+      "id": "qwen4-iq4",
+      "name": "Qwen4-35B-A3B · UD-IQ4_XS",
+      "note": "Найшвидший 4-біт: на ньому всі заміри швидкості. Потрібно 24 ГБ RAM.",
+      "kind": "model",
+      "recommended": true,
+      "uncensored": false,
+      "dir": "qwen4-UD-IQ4_XS",
+      "presets": ["iq4-32k", "iq4-64k", "iq4-128k", "iq4-df2"],
+      "files": [
+        {"name": "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "size": 20516282464, "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/742bc191ff171a5678cc369d5d82436612426e23/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"},
+        {"name": "Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf", "size": 11520258240, "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/742bc191ff171a5678cc369d5d82436612426e23/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"}
+      ]
+    },
+    {
+      "id": "qwen4-abl",
+      "name": "Qwen4-35B-A3B · Uncensored (abliterated UD-IQ4_XS)",
+      "note": "Та сама швидкість, без відмов на «незручні» запити. Пресет abl-32k.",
+      "kind": "model",
+      "recommended": false,
+      "uncensored": true,
+      "dir": "qwen4-abliterated\\UD-IQ4_XS",
+      "presets": ["abl-32k"],
+      "files": [
+        {"name": "Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf", "size": 20516282464, "url": "https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/d233ec9c6dfd4a9057409e58a7bd2a007f70f9c0/UD-IQ4_XS/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf"},
+        {"name": "Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00002-of-00002.gguf", "size": 11520258240, "url": "https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/d233ec9c6dfd4a9057409e58a7bd2a007f70f9c0/UD-IQ4_XS/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00002-of-00002.gguf"}
+      ]
+    },
+    {
+      "id": "qwen4-q4",
+      "name": "Qwen4-35B-A3B · UD-Q4_K_XL",
+      "note": "Трохи якісніше, але повільніше на 12 ГБ. Потрібно 32 ГБ RAM.",
+      "kind": "model",
+      "recommended": false,
+      "uncensored": false,
+      "dir": "qwen4-UD-Q4_K_XL",
+      "presets": ["q4-32k"],
+      "files": [
+        {"name": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "size": 24719106144, "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/742bc191ff171a5678cc369d5d82436612426e23/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"},
+        {"name": "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", "size": 11520258240, "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/742bc191ff171a5678cc369d5d82436612426e23/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"}
+      ]
+    },
+    {
+      "id": "qwen4-dflash2",
+      "name": "DFlash2 — прискорювач коду",
+      "note": "Драфтер для пресета iq4-df2: до 159 т/с на коді.",
+      "kind": "addon",
+      "recommended": false,
+      "uncensored": false,
+      "dir": "qwen4-dflash2",
+      "presets": ["iq4-df2"],
+      "files": [
+        {"name": "model.safetensors", "size": 790326352, "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7/model.safetensors"},
+        {"name": "config.json", "size": 2072, "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7/config.json"}
+      ]
+    },
+    {
+      "id": "qwen4-vision",
+      "name": "Vision — розуміння картинок",
+      "note": "Проєктор mmproj для запуску з --vision.",
+      "kind": "addon",
+      "recommended": false,
+      "uncensored": false,
+      "dir": "qwen4-UD-IQ4_XS",
+      "presets": [],
+      "files": [
+        {"name": "mmproj-BF16.gguf", "size": 902822144, "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/742bc191ff171a5678cc369d5d82436612426e23/mmproj-BF16.gguf"}
+      ]
+    }
+  ]
+}
