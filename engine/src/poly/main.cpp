@@ -2158,6 +2158,10 @@ int once(Session& ss, const std::vector<int32_t>& ids, const Pictures& pictures,
                      100.0 * (double) st.tmac_cpu_experts / (double) std::max<int64_t>(st.cpu_experts, 1));
     if (st.deferred_experts > 0)
         std::fprintf(stderr, "strata-poly: deferred %lld CPU expert evaluations\n", (long long) st.deferred_experts);
+    {
+        const std::string d = strata::poly::cpu_experts_detail((long long) st.tokens);
+        if (!d.empty()) std::fprintf(stderr, "strata-poly: %s\n", d.c_str());
+    }
     return 0;
 }
 
@@ -2784,6 +2788,9 @@ int main(int argc, char** argv) {
                 if (!wrong.empty()) throw std::runtime_error(wrong);
             }
             if (!follow.empty()) ss.follow = &follow;
+            // as serve() does before its first request: trim() fills the RAM pool with the experts the profile used
+            // most (pool_fill()).  Without it a one-shot run read every CPU expert late, at its first use.
+            engine.trim();
             rc = once(ss, ids, pictures, image_pad, max_new, s, top_probs);
         }
         engine.save_profile();
