@@ -2,7 +2,7 @@
 
 All notable changes to **Damask** (built on [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata) specifically for **Qwen4-35B-A3B 4-bit** on an **RTX 5070 12 GB + Ryzen 9 5900X + 32 GB RAM**).
 
-## [Unreleased]
+## [v1.2.0] - 2026-12-08
 
 ### Performance
 - **Chunked 2 MiB Large Pages `PoolArena` & full RAM pool budget (`engine.hpp`, `engine.cpp`):** allocates the CPU expert RAM pool in adaptive `256→64→16→8 MiB` `MEM_LARGE_PAGES` chunks (achieving up to `11,366 / 11,366 MiB`, 100% large-page coverage on 32 GB Windows instead of failing on single large contiguous blocks), removes redundant 75%/25% RAM cuts and `cached_file_bytes()` subtraction, adds async D2H eviction from VRAM back into `pool_`, prioritizes empty `free_slots` in `pool_victim()`, and backs `cold_lut_buf_` with large pages.
