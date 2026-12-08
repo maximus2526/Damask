@@ -10,6 +10,8 @@ mod pool;
 mod quant_asm;
 mod route_simd;
 
+pub use quant_asm::{dot_iq4_xs_r4_q8_k_x4, pack_iq4_xs_r4, unpack_iq4_xs_r4};
+
 use std::ffi::c_void;
 use pool::{Mk12Aside, Mk12Pool, Mk12TaskFn, Mk12VoidFn};
 
@@ -152,6 +154,129 @@ pub unsafe extern "C" fn mk12_dot_iq4_xs_q8_K_x4(
     vy: *const c_void,
 ) {
     quant_asm::dot_iq4_xs_q8_k_x4(n, out4, w_base as *const u8, row_bytes, vy as *const u8);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_dot_iq4_xs_q8_K_x4_xm(
+    n: i32,
+    m: i32,
+    out: *mut f32,
+    w_base: *const c_void,
+    row_bytes: usize,
+    vy0: *const c_void,
+    vy1: *const c_void,
+    vy2: *const c_void,
+    vy3: *const c_void,
+) {
+    quant_asm::dot_iq4_xs_q8_k_x4_xm(
+        n,
+        m,
+        out,
+        w_base as *const u8,
+        row_bytes,
+        vy0 as *const u8,
+        vy1 as *const u8,
+        vy2 as *const u8,
+        vy3 as *const u8,
+    );
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_dot_iq4_xs_q8_K_gu_x4(
+    n: i32,
+    out_g: *mut f32,
+    out_u: *mut f32,
+    g_base: *const c_void,
+    u_base: *const c_void,
+    row_bytes: usize,
+    vy: *const c_void,
+) {
+    quant_asm::dot_iq4_xs_q8_k_gu_x4(
+        n,
+        out_g,
+        out_u,
+        g_base as *const u8,
+        u_base as *const u8,
+        row_bytes,
+        vy as *const u8,
+    );
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_pack_iq4_xs_r4(
+    dst: *mut c_void,
+    src: *const c_void,
+    nrows: i32,
+    row_bytes: usize,
+) {
+    if nrows > 0 && row_bytes > 0 {
+        quant_asm::pack_iq4_xs_r4(dst as *mut u8, src as *const u8, nrows as usize, row_bytes);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_unpack_iq4_xs_r4(
+    dst: *mut c_void,
+    src: *const c_void,
+    nrows: i32,
+    row_bytes: usize,
+) {
+    if nrows > 0 && row_bytes > 0 {
+        quant_asm::unpack_iq4_xs_r4(dst as *mut u8, src as *const u8, nrows as usize, row_bytes);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_dot_iq4_xs_r4_q8_K_x4(
+    n: i32,
+    out4: *mut f32,
+    r4_tile: *const c_void,
+    vy: *const c_void,
+) {
+    let nb = (n.max(0) as usize) / quant_asm::QK_K;
+    quant_asm::dot_iq4_xs_r4_q8_k_x4(r4_tile as *const u8, vy as *const u8, nb, out4);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_dot_iq4_xs_r4_q8_K_x4_xm(
+    n: i32,
+    m: i32,
+    out4m: *mut f32,
+    r4_tile: *const c_void,
+    vy0: *const c_void,
+    vy1: *const c_void,
+    vy2: *const c_void,
+    vy3: *const c_void,
+) {
+    quant_asm::dot_iq4_xs_r4_q8_k_x4_xm(
+        n,
+        m,
+        out4m,
+        r4_tile as *const u8,
+        vy0 as *const u8,
+        vy1 as *const u8,
+        vy2 as *const u8,
+        vy3 as *const u8,
+    );
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mk12_dot_iq4_xs_r4_q8_K_gu_x4(
+    n: i32,
+    out_g4: *mut f32,
+    out_u4: *mut f32,
+    wg_r4_tile: *const c_void,
+    wu_r4_tile: *const c_void,
+    vy: *const c_void,
+) {
+    quant_asm::dot_iq4_xs_r4_q8_k_gu_x4(
+        n,
+        out_g4,
+        out_u4,
+        wg_r4_tile as *const u8,
+        wu_r4_tile as *const u8,
+        vy as *const u8,
+    );
 }
 
 #[no_mangle]

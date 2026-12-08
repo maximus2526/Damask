@@ -70,6 +70,7 @@ struct CpuExpert {
     strata::quant::TmacFormat tmac_gu_fmt{};
     strata::quant::TmacFormat tmac_u_fmt{};
     strata::quant::TmacFormat tmac_d_fmt{};
+    bool r4_packed = false;
 };
 
 /// Checks that ggml-cpu has a dot product for both types.  Call once per layer format at load.

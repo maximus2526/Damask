@@ -158,8 +158,16 @@ template <int BITS, int G, bool HAS_BIAS>
 void dispatch_nt_avx2(const uint8_t* tile, int k, const uint8_t* const* luts, const float* const* scales,
                       const float* const* xsums, int n_toks, float* const* out_tiles) {
     int t = 0;
-    for (; t + 2 <= n_toks; t += 2) {
+    for (; t + 4 <= n_toks; t += 4) {
+        gemv_tile_avx2_impl<BITS, G, HAS_BIAS, 4>(tile, k, luts + t, scales + t, xsums + t, out_tiles + t);
+    }
+    if (t + 3 <= n_toks) {
+        gemv_tile_avx2_impl<BITS, G, HAS_BIAS, 3>(tile, k, luts + t, scales + t, xsums + t, out_tiles + t);
+        t += 3;
+    }
+    if (t + 2 <= n_toks) {
         gemv_tile_avx2_impl<BITS, G, HAS_BIAS, 2>(tile, k, luts + t, scales + t, xsums + t, out_tiles + t);
+        t += 2;
     }
     if (t < n_toks) {
         gemv_tile_avx2_impl<BITS, G, HAS_BIAS, 1>(tile, k, luts + t, scales + t, xsums + t, out_tiles + t);

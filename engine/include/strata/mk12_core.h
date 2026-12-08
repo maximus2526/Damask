@@ -42,6 +42,17 @@ void mk12_dot_q4_K_q8_K_x4(int32_t n, float* out4, const void* w_base, size_t ro
 void mk12_dot_q5_K_q8_K_x4(int32_t n, float* out4, const void* w_base, size_t row_bytes, const void* vy);
 void mk12_dot_q6_K_q8_K_x4(int32_t n, float* out4, const void* w_base, size_t row_bytes, const void* vy);
 void mk12_dot_iq4_xs_q8_K_x4(int32_t n, float* out4, const void* w_base, size_t row_bytes, const void* vy);
+void mk12_dot_iq4_xs_q8_K_x4_xm(int32_t n, int32_t m, float* out, const void* w_base, size_t row_bytes,
+                                const void* vy0, const void* vy1, const void* vy2, const void* vy3);
+void mk12_dot_iq4_xs_q8_K_gu_x4(int32_t n, float* out_g, float* out_u, const void* g_base, const void* u_base,
+                                size_t row_bytes, const void* vy);
+void mk12_pack_iq4_xs_r4(void* dst, const void* src, int32_t nrows, size_t row_bytes);
+void mk12_unpack_iq4_xs_r4(void* dst, const void* src, int32_t nrows, size_t row_bytes);
+void mk12_dot_iq4_xs_r4_q8_K_x4(int32_t n, float* out4, const void* r4_tile, const void* vy);
+void mk12_dot_iq4_xs_r4_q8_K_x4_xm(int32_t n, int32_t m, float* out4m, const void* r4_tile,
+                                   const void* vy0, const void* vy1, const void* vy2, const void* vy3);
+void mk12_dot_iq4_xs_r4_q8_K_gu_x4(int32_t n, float* out_g4, float* out_u4,
+                                   const void* wg_r4_tile, const void* wu_r4_tile, const void* vy);
 void mk12_dot_iq4_nl_q8_0_x4(int32_t n, float* out4, const void* w_base, size_t row_bytes, const void* vy);
 void mk12_dot_q8_0_q8_0_x4(int32_t n, float* out4, const void* w_base, size_t row_bytes, const void* vy);
 

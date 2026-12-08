@@ -59,7 +59,9 @@ struct Batch {
     cb: Mk12TaskFn,
     ctx: *mut c_void,
     n: i32,
-    next: CachePadded<AtomicI32>,
+    mid: i32,
+    ccd0_next: CachePadded<AtomicI32>,
+    ccd1_next: CachePadded<AtomicI32>,
     left: CachePadded<AtomicI32>,
 }
 
@@ -83,6 +85,7 @@ pub struct Mk12Pool {
     call_lock: Mutex<()>,
     n_threads: i32,
     pinned: bool, // this pool holds POOL_OWNS_CORES
+    ccd_split: bool,
 }
 
 #[inline(always)]
@@ -170,14 +173,14 @@ mod win_affinity {
 }
 
 #[inline]
-fn drain_batch(b: &Batch) -> bool {
+fn drain_range(b: &Batch, cursor: &AtomicI32, end: i32) -> i32 {
     let mut ran: i32 = 0;
     loop {
-        if b.next.0.load(Ordering::Relaxed) >= b.n {
+        if cursor.load(Ordering::Relaxed) >= end {
             break;
         }
-        let i = b.next.0.fetch_add(1, Ordering::Relaxed);
-        if i >= b.n {
+        let i = cursor.fetch_add(1, Ordering::Relaxed);
+        if i >= end {
             break;
         }
         IN_POOL_TASK.with(|c| c.set(true));
@@ -185,6 +188,17 @@ fn drain_batch(b: &Batch) -> bool {
         IN_POOL_TASK.with(|c| c.set(false));
         ran += 1;
     }
+    ran
+}
+
+#[inline]
+fn drain_batch(b: &Batch, ccd: usize) -> bool {
+    let (own_next, own_end, other_next, other_end) = if ccd == 0 {
+        (&b.ccd0_next.0, b.mid, &b.ccd1_next.0, b.n)
+    } else {
+        (&b.ccd1_next.0, b.n, &b.ccd0_next.0, b.mid)
+    };
+    let ran = drain_range(b, own_next, own_end) + drain_range(b, other_next, other_end);
     if ran > 0 {
         b.left.0.fetch_sub(ran, Ordering::Release);
         true
@@ -237,12 +251,16 @@ impl Mk12Pool {
             workers.push(handle);
         }
 
+        let ccd_split = n_threads > 6
+            && std::env::var("STRATA_POOL_CCD").map(|v| v != "0").unwrap_or(true);
+
         Self {
             shared,
             workers,
             call_lock: Mutex::new(()),
             n_threads,
             pinned,
+            ccd_split,
         }
     }
 
@@ -265,11 +283,18 @@ impl Mk12Pool {
 
         let _guard = self.call_lock.lock().unwrap();
 
+        let mid = if self.ccd_split && n >= 4 {
+            ((n as i64 * 6) / self.n_threads as i64).clamp(1, (n - 1) as i64) as i32
+        } else {
+            n
+        };
         let mut batch = Batch {
             cb,
             ctx,
             n,
-            next: CachePadded(AtomicI32::new(0)),
+            mid,
+            ccd0_next: CachePadded(AtomicI32::new(0)),
+            ccd1_next: CachePadded(AtomicI32::new(mid)),
             left: CachePadded(AtomicI32::new(n)),
         };
 
@@ -283,8 +308,8 @@ impl Mk12Pool {
             self.shared.wake_cv.notify_all();
         }
 
-        // Calling thread (pinned on core 0) participates directly.
-        drain_batch(&batch);
+        // Calling thread (pinned on core 0, CCD0) participates directly.
+        drain_batch(&batch, 0);
 
         // Tear down batch pointer and wait until all tasks finish and no worker holds `batch_ptr`.
         self.shared.cur.0.store(ptr::null_mut(), Ordering::SeqCst);
@@ -323,6 +348,8 @@ fn worker_loop(shared: Arc<Shared>, idx: usize, core_idx: usize, pinned: bool) {
     } else {
         win_affinity::raise_priority();
     }
+    let phys_core = if core_idx < 12 { core_idx } else { core_idx - 11 };
+    let ccd = usize::from(phys_core >= 6);
     let busy = &shared.busy[idx].0;
     let mut seen = shared.posted.0.load(Ordering::Acquire);
     let mut idle: u32 = 0;
@@ -336,7 +363,7 @@ fn worker_loop(shared: Arc<Shared>, idx: usize, core_idx: usize, pinned: bool) {
                 let ptr = shared.cur.0.load(Ordering::SeqCst);
                 if !ptr.is_null() {
                     // SAFETY: `busy == true` guarantees `run()` will not drop `Batch` until `busy = false`.
-                    ran = drain_batch(unsafe { &*ptr });
+                    ran = drain_batch(unsafe { &*ptr }, ccd);
                 }
                 busy.store(false, Ordering::Release);
             }

@@ -1419,8 +1419,10 @@ protected:
     void* swap_st_ = nullptr;        ///< the stream of their uploads
     std::thread follower_;
     static constexpr int kSwapPins = 2;
-    uint8_t* swap_pin_[kSwapPins] = {};   ///< the follower's pinned buffers (follow_loop())
-    void* swap_pin_ev_[kSwapPins] = {};   ///< each one's last upload
+    uint8_t* swap_pin_[kSwapPins] = {};       ///< the follower's pinned buffers (follow_loop())
+    void* swap_pin_ev_[kSwapPins] = {};       ///< each one's last upload
+    uint8_t* swap_d2h_pin_[kSwapPins] = {};   ///< pinned buffers for async VRAM -> RAM pool eviction
+    void* swap_d2h_ev_[kSwapPins] = {};       ///< marks D2H completion before copying into pool_
     struct Refill {
         int il, e;
         uint8_t* slot;
@@ -1443,7 +1445,41 @@ protected:
     // slots of this memory (gate | up | down, as a card's slot).  Through the mapping they stayed in the working set
     // until trim(), and a long answer brought nearly all back.  kept_ and the slots fill the budget from the load
     // on, so the working set stays where the load left it.
-    std::unique_ptr<uint8_t[]> pool_;
+    struct LargeBuf {
+        uint8_t* ptr = nullptr;
+        size_t bytes = 0;
+        bool large_pages = false;
+        bool aligned = false;
+        void reset();
+        uint8_t* get() const { return ptr; }
+        explicit operator bool() const { return ptr != nullptr; }
+        ~LargeBuf() { reset(); }
+        LargeBuf() = default;
+        LargeBuf(const LargeBuf&) = delete;
+        LargeBuf& operator=(const LargeBuf&) = delete;
+    };
+    static void alloc_large_buf(LargeBuf& buf, size_t bytes, const char* label, bool try_lp = true);
+    struct PoolChunkSpan {
+        uintptr_t lo = 0, hi = 0;
+        size_t first_slot = 0;
+        size_t slot_bytes = 0;
+    };
+    struct PoolArena {
+        std::vector<std::unique_ptr<LargeBuf>> chunks;
+        std::vector<uint8_t*> slot_ptrs;
+        std::vector<PoolChunkSpan> spans;
+        size_t lp_bytes = 0;
+        size_t total_bytes = 0;
+        explicit operator bool() const { return !slot_ptrs.empty(); }
+        void reset() {
+            chunks.clear();
+            slot_ptrs.clear();
+            spans.clear();
+            lp_bytes = 0;
+            total_bytes = 0;
+        }
+    };
+    PoolArena pool_;
     // The slots come in a size for each size of expert, side by side, each size with its share of the budget and a
     // clock of its own.  Every slot the size of the largest one, Qwen3.6's 6 GiB held 3263 of its experts where
     // their own sizes held 4625: one of its 41 layers has experts of 1.88 MiB, 37 of 1.30.
@@ -1455,12 +1491,18 @@ protected:
         size_t hand;    ///< pool_victim()'s, within these
         size_t nprot;   ///< of these, held (pool_prot_)
         size_t prot_max;
+        std::vector<size_t> free_slots;   ///< empty slots (pool_who_ < 0) checked before clock eviction
     };
     std::vector<PoolSize> pool_sizes_;
     std::vector<uint8_t> pool_size_of_;   ///< per layer: its experts' place in pool_sizes_
     size_t pool_bytes_ = 0;               ///< of Options::ram_experts_mib, what the slots take; kept_ has the rest
     mutable std::atomic<int64_t> file_read_bytes_{0};   ///< read_file()'s bytes, from any thread
     bool pool_uncached_ = false;          ///< a cgroup's limit is the tightest: read_file() goes past the file cache
+    bool pool_r4_ = true;                 ///< pack IQ4_XS experts in pool_ into 4-row interleaved _R4 tiles
+    bool layer_uses_r4(int il) const;
+    void pack_expert_r4(uint8_t* dst, const uint8_t* src, const Layer& L) const;
+    void pack_expert_r4_inplace(uint8_t* slot, const Layer& L) const;
+    void unpack_expert_r4(uint8_t* dst, const uint8_t* src, const Layer& L) const;
     uint8_t* pool_at(size_t v) const;
     size_t pool_slot_of(int il, const uint8_t* p) const;
     std::vector<uint8_t> pool_pin_;     ///< per slot: an upload to the card copies it (follow_loop())
@@ -1554,7 +1596,7 @@ protected:
         strata::quant::TmacFormat u_fmt{};
         strata::quant::TmacFormat d_fmt{};
     };
-    std::unique_ptr<uint8_t[]> cold_lut_buf_;
+    LargeBuf cold_lut_buf_;
     std::vector<ColdLutEntry> cold_lut_entries_;
     int cold_lut_count_ = 0;
     size_t cold_lut_bytes_ = 0;

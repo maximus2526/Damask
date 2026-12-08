@@ -3,13 +3,21 @@
 All notable changes to **Damask Engine** (built on [PolyStrata](https://github.com/simplexai-labs/PolyStrata) and [Strata](https://github.com/Niko1221/Strata) specifically for **Qwen4-35B-A3B 4-bit** on an **RTX 5070 12 GB + Ryzen 9 5900X + 32 GB RAM**).
 
 
-## [Unreleased]
+## [v1.2.0] - 2026-12-08
+
+### Performance
+- **Chunked 2 MiB Large Pages `PoolArena` & full RAM pool budget (`engine.hpp`, `engine.cpp`):** allocates the CPU expert RAM pool in adaptive `256→64→16→8 MiB` `MEM_LARGE_PAGES` chunks (achieving up to `11,366 / 11,366 MiB`, 100% large-page coverage on 32 GB Windows instead of failing on single large contiguous blocks), removes redundant 75%/25% RAM cuts and `cached_file_bytes()` subtraction, adds async D2H eviction from VRAM back into `pool_`, prioritizes empty `free_slots` in `pool_victim()`, and backs `cold_lut_buf_` with large pages.
+- **`_R4` 4-row interleaved `IQ4_XS` layout in `pool_` (`quant_asm.rs`, `cpu_experts.cpp`, `engine.cpp`):** packs `IQ4_XS` expert slabs into contiguous 4-row super-block tiles on pool entry (`mk12_pack_iq4_xs_r4`) and unpacks directly into CUDA staging pins on D2H/H2D (`STRATA_R4_POOL=0` disables). In `dot_x4_bench`, 1-thread cold DDR4 bandwidth improved `+52.9%–58.1%` (`9.00 → 13.76–14.13 GiB/s`), and 12-thread cold bandwidth improved `+6.18%` (`34.32 → 36.44 GiB/s`).
+- **Multi-token & gate+up shared-load `IQ4_XS` kernels + `down` loop inversion (`quant_asm.rs`, `cpu_experts.cpp`):** added 0-ULP `mk12_dot_iq4_xs[_r4]_q8_K_x4_xm` (`m=1..4`) and `mk12_dot_iq4_xs[_r4]_q8_K_gu_x4` kernels, inverted `down` projection loops (`u` outer, `r` inner), and set `kRowsPerDownTask = 32`.
+- **Dual-CCD work-stealing pool & T-MAC `NT=4`/`NT=3` (`pool.rs`, `tmac_avx2.cpp`):** partitions batches across CCD0 (`cores 0–5`) and CCD1 (`cores 6–11`) before cross-CCD stealing (`STRATA_POOL_CCD=0` disables; improved CPU wall `2.37 → 2.02 ms/tok`), and adds `NT=4`/`NT=3` multi-token tiling to `dispatch_nt_avx2`.
+- **Controlled 256-token A/B (`Qwen4-35B-A3B-UD-IQ4_XS`, 32K, RTX 5070 12 GB + Ryzen 9 5900X + 32 GB DDR4):** STD `52.67 → 94.08 tok/s` avg (`+78.6%`, `92.12–95.14 tok/s`), CPU wall `14.58–16.97 → 1.49–1.65 ms/tok`, RAM bandwidth `2.2–2.3 → 21.3–21.4 GB/s`, late pool reads `26,882–31,578 → 2,696–3,016`, load time `23.6–23.8 s → 9.3–12.2 s`. Single-CCD (`--threads 6`) reached `91.59–94.03 tok/s` on STD. `--deterministic` (64 tok) preserves 0-ULP bit-exact parity for both `STRATA_R4_POOL=1` and `0`.
 
 ### Changed
 
 - Renamed to **Damask Engine** (was Damask), so the engine and its desktop agent, Damask Harness, are told apart. Launchers, environment variables and file names stay the same.
 
 ### Added
+- **`256k` (`--basinkv`) context preset** in `win\start-qwen4.ps1` (supports `iq4-256k`, `abl-256k`, `q4-256k`).
 - **`--deterministic`:** a greedy answer repeats bit for bit. The default takes the RAM budget for the experts outside VRAM from the free RAM at load (`Options::ram_experts_mib` below -1, measured 4,468-6,471 MiB between runs); `kept_` follows that budget, so the experts the CPU adds in their own pass (`moe_add`) instead of the card's (`moe_sum`) moved between runs, and so did the last bits of the answer. The flag freezes the split (`STRATA_FREEZE_EXPERTS`), fixes the budget at 8 GiB, and turns off `--tail-skip` and `--defer-rank`. Verified: five runs of 200 tokens, identical; three more with the same recipe before the flag existed. Cost is within the cold-start noise (39-50 tok/s against 26-40 for the default in the same one-shot runs). Mapping every expert instead (`--ram-experts-mib -1`) is also repeatable but read 9-17 tok/s on the 32 GB box, so the flag does not use it. Flags parsed after `--deterministic` still win.
 - `tests/test_engine_determinism.py`: the help text must document the flag, and with `DAMASK_DET_MODEL` set two runs of 64 tokens must be identical (skipped otherwise: the run needs the model and the GPU).
 

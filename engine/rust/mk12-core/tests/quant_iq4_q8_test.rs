@@ -1016,3 +1016,268 @@ fn test_out4_overwrite_and_guard_sentinels() {
         );
     }
 }
+
+#[test]
+fn test_iq4_xs_x4_xm_and_gu_x4_bit_exact() {
+    let mut rng = Rng(0xDEAD_BEEF_CAFE_BABE);
+    for &n in &[512usize, 2048usize] {
+        let nb = n / QK_K;
+        let wg = make_iq4_xs_blocks(&mut rng, 4 * nb);
+        let wu = make_iq4_xs_blocks(&mut rng, 4 * nb);
+        let row_bytes = nb * size_of::<BlockIQ4XS>() + 64; // non-contiguous stride
+        let wg_rows: Vec<&[BlockIQ4XS]> = (0..4).map(|r| &wg[r * nb..(r + 1) * nb]).collect();
+        let wu_rows: Vec<&[BlockIQ4XS]> = (0..4).map(|r| &wu[r * nb..(r + 1) * nb]).collect();
+        let wg_buf = pack_rows_with_stride(&wg_rows, row_bytes);
+        let wu_buf = pack_rows_with_stride(&wu_rows, row_bytes);
+
+        let y0 = make_q8k_blocks(&mut rng, nb);
+        let y1 = make_q8k_blocks(&mut rng, nb);
+        let y2 = make_q8k_blocks(&mut rng, nb);
+        let y3 = make_q8k_blocks(&mut rng, nb);
+        let ys = [&y0, &y1, &y2, &y3];
+
+        let mut ref_g = [[0.0f32; 4]; 4];
+        let mut ref_u = [0.0f32; 4];
+        for (k, yk) in ys.iter().enumerate() {
+            unsafe {
+                mk12_core::mk12_dot_iq4_xs_q8_K_x4(
+                    n as i32,
+                    ref_g[k].as_mut_ptr(),
+                    wg_buf.as_ptr() as *const c_void,
+                    row_bytes,
+                    yk.as_ptr() as *const c_void,
+                );
+            }
+        }
+        unsafe {
+            mk12_core::mk12_dot_iq4_xs_q8_K_x4(
+                n as i32,
+                ref_u.as_mut_ptr(),
+                wu_buf.as_ptr() as *const c_void,
+                row_bytes,
+                y0.as_ptr() as *const c_void,
+            );
+        }
+
+        // Check gu_x4 0-ULP parity
+        let mut gu_g = [f32::NAN; 4];
+        let mut gu_u = [f32::NAN; 4];
+        unsafe {
+            mk12_core::mk12_dot_iq4_xs_q8_K_gu_x4(
+                n as i32,
+                gu_g.as_mut_ptr(),
+                gu_u.as_mut_ptr(),
+                wg_buf.as_ptr() as *const c_void,
+                wu_buf.as_ptr() as *const c_void,
+                row_bytes,
+                y0.as_ptr() as *const c_void,
+            );
+        }
+        for r in 0..4 {
+            assert_eq!(gu_g[r].to_bits(), ref_g[0][r].to_bits(), "gu_x4 gate n={} r={}", n, r);
+            assert_eq!(gu_u[r].to_bits(), ref_u[r].to_bits(), "gu_x4 up n={} r={}", n, r);
+        }
+
+        // Check x4_xm 0-ULP parity for m = 1, 2, 3, 4
+        for m in 1..=4usize {
+            let mut out = [f32::NAN; 16];
+            unsafe {
+                mk12_core::mk12_dot_iq4_xs_q8_K_x4_xm(
+                    n as i32,
+                    m as i32,
+                    out.as_mut_ptr(),
+                    wg_buf.as_ptr() as *const c_void,
+                    row_bytes,
+                    y0.as_ptr() as *const c_void,
+                    y1.as_ptr() as *const c_void,
+                    y2.as_ptr() as *const c_void,
+                    y3.as_ptr() as *const c_void,
+                );
+            }
+            for k in 0..m {
+                for r in 0..4 {
+                    assert_eq!(
+                        out[k * 4 + r].to_bits(),
+                        ref_g[k][r].to_bits(),
+                        "x4_xm n={} m={} k={} r={}",
+                        n,
+                        m,
+                        k,
+                        r
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_iq4_xs_r4_pack_unpack_and_bit_exact() {
+    let mut rng = Rng(0x9001_5AFE_CAFE_F00D);
+    for &n in &[256usize, 512, 2048] {
+        let nb = n / QK_K;
+        let row_bytes = nb * size_of::<BlockIQ4XS>();
+        let nrows = 8usize;
+
+        let wg_blocks = make_iq4_xs_blocks(&mut rng, nrows * nb);
+        let wu_blocks = make_iq4_xs_blocks(&mut rng, nrows * nb);
+        let src_g = unsafe {
+            std::slice::from_raw_parts(wg_blocks.as_ptr() as *const u8, nrows * row_bytes)
+        };
+        let src_u = unsafe {
+            std::slice::from_raw_parts(wu_blocks.as_ptr() as *const u8, nrows * row_bytes)
+        };
+
+        let mut packed_g = vec![0u8; nrows * row_bytes];
+        let mut packed_u = vec![0u8; nrows * row_bytes];
+        let mut unpacked_g = vec![0u8; nrows * row_bytes];
+        unsafe {
+            mk12_core::mk12_pack_iq4_xs_r4(
+                packed_g.as_mut_ptr() as *mut c_void,
+                src_g.as_ptr() as *const c_void,
+                nrows as i32,
+                row_bytes,
+            );
+            mk12_core::mk12_pack_iq4_xs_r4(
+                packed_u.as_mut_ptr() as *mut c_void,
+                src_u.as_ptr() as *const c_void,
+                nrows as i32,
+                row_bytes,
+            );
+            mk12_core::mk12_unpack_iq4_xs_r4(
+                unpacked_g.as_mut_ptr() as *mut c_void,
+                packed_g.as_ptr() as *const c_void,
+                nrows as i32,
+                row_bytes,
+            );
+        }
+        assert_eq!(src_g, unpacked_g.as_slice(), "r4 pack/unpack roundtrip mismatch n={}", n);
+
+        let y0 = make_q8k_blocks(&mut rng, nb);
+        let y1 = make_q8k_blocks(&mut rng, nb);
+        let y2 = make_q8k_blocks(&mut rng, nb);
+        let y3 = make_q8k_blocks(&mut rng, nb);
+
+        for g in 0..(nrows / 4) {
+            let g_src_ptr = unsafe { src_g.as_ptr().add(g * 4 * row_bytes) as *const c_void };
+            let u_src_ptr = unsafe { src_u.as_ptr().add(g * 4 * row_bytes) as *const c_void };
+            let g_r4_ptr = unsafe { packed_g.as_ptr().add(g * 4 * row_bytes) as *const c_void };
+            let u_r4_ptr = unsafe { packed_u.as_ptr().add(g * 4 * row_bytes) as *const c_void };
+
+            // 1. x4 0-ULP parity
+            let mut ref_out = [f32::NAN; 4];
+            let mut r4_out = [f32::NAN; 4];
+            unsafe {
+                mk12_core::mk12_dot_iq4_xs_q8_K_x4(
+                    n as i32,
+                    ref_out.as_mut_ptr(),
+                    g_src_ptr,
+                    row_bytes,
+                    y0.as_ptr() as *const c_void,
+                );
+                mk12_core::mk12_dot_iq4_xs_r4_q8_K_x4(
+                    n as i32,
+                    r4_out.as_mut_ptr(),
+                    g_r4_ptr,
+                    y0.as_ptr() as *const c_void,
+                );
+            }
+            for r in 0..4 {
+                assert_eq!(
+                    r4_out[r].to_bits(),
+                    ref_out[r].to_bits(),
+                    "r4 x4 mismatch n={} g={} r={}",
+                    n,
+                    g,
+                    r
+                );
+            }
+
+            // 2. x4_xm 0-ULP parity for m = 1..=4
+            for m in 1..=4usize {
+                let mut ref_xm = [f32::NAN; 16];
+                let mut r4_xm = [f32::NAN; 16];
+                unsafe {
+                    mk12_core::mk12_dot_iq4_xs_q8_K_x4_xm(
+                        n as i32,
+                        m as i32,
+                        ref_xm.as_mut_ptr(),
+                        g_src_ptr,
+                        row_bytes,
+                        y0.as_ptr() as *const c_void,
+                        y1.as_ptr() as *const c_void,
+                        y2.as_ptr() as *const c_void,
+                        y3.as_ptr() as *const c_void,
+                    );
+                    mk12_core::mk12_dot_iq4_xs_r4_q8_K_x4_xm(
+                        n as i32,
+                        m as i32,
+                        r4_xm.as_mut_ptr(),
+                        g_r4_ptr,
+                        y0.as_ptr() as *const c_void,
+                        y1.as_ptr() as *const c_void,
+                        y2.as_ptr() as *const c_void,
+                        y3.as_ptr() as *const c_void,
+                    );
+                }
+                for k in 0..m {
+                    for r in 0..4 {
+                        assert_eq!(
+                            r4_xm[k * 4 + r].to_bits(),
+                            ref_xm[k * 4 + r].to_bits(),
+                            "r4 x4_xm mismatch n={} g={} m={} k={} r={}",
+                            n,
+                            g,
+                            m,
+                            k,
+                            r
+                        );
+                    }
+                }
+            }
+
+            // 3. gu_x4 0-ULP parity
+            let mut ref_g = [f32::NAN; 4];
+            let mut ref_u = [f32::NAN; 4];
+            let mut r4_g = [f32::NAN; 4];
+            let mut r4_u = [f32::NAN; 4];
+            unsafe {
+                mk12_core::mk12_dot_iq4_xs_q8_K_gu_x4(
+                    n as i32,
+                    ref_g.as_mut_ptr(),
+                    ref_u.as_mut_ptr(),
+                    g_src_ptr,
+                    u_src_ptr,
+                    row_bytes,
+                    y0.as_ptr() as *const c_void,
+                );
+                mk12_core::mk12_dot_iq4_xs_r4_q8_K_gu_x4(
+                    n as i32,
+                    r4_g.as_mut_ptr(),
+                    r4_u.as_mut_ptr(),
+                    g_r4_ptr,
+                    u_r4_ptr,
+                    y0.as_ptr() as *const c_void,
+                );
+            }
+            for r in 0..4 {
+                assert_eq!(
+                    r4_g[r].to_bits(),
+                    ref_g[r].to_bits(),
+                    "r4 gu_x4 gate mismatch n={} g={} r={}",
+                    n,
+                    g,
+                    r
+                );
+                assert_eq!(
+                    r4_u[r].to_bits(),
+                    ref_u[r].to_bits(),
+                    "r4 gu_x4 up mismatch n={} g={} r={}",
+                    n,
+                    g,
+                    r
+                );
+            }
+        }
+    }
+}
