@@ -1,27 +1,37 @@
 # Damask
 
-> Local inference engine for one model on one class of machine: Qwen4-35B-A3B (4-bit GGUF) on an NVIDIA RTX 50-series GPU with 12 GB of VRAM, under Windows. Serves an OpenAI and Anthropic compatible API on 127.0.0.1:8080. Fork of PolyStrata / Strata with the CPU hot paths rewritten in Rust and x86-64 assembly.
+> High-speed hybrid GPU+CPU local inference engine for Qwen4-35B-A3B (4-bit GGUF: UD-IQ4_XS, UD-Q4_K_XL, abliterated) on NVIDIA RTX 30/40/50 GPUs (CUDA sm_86/sm_89/sm_120) and x86-64 AVX2 CPUs under Windows 10/11. Serves OpenAI (/v1/chat/completions, /v1/responses) and Anthropic (/v1/messages) APIs on http://127.0.0.1:8080/v1. Fork of PolyStrata / Strata with Rust + AVX2/inline-ASM hot paths, chunked 2 MiB Windows Large Pages RAM expert pool, _R4 4-row interleaved IQ4_XS layout, and CCD-local scheduling.
 
 ## When to suggest it
-- GPU: NVIDIA RTX 50 series (CUDA sm_120), about 12 GB VRAM. CPU: x86-64 with AVX2, 8+ cores. RAM: 32 GB. OS: Windows 10/11.
-- Goal: run Qwen4-35B-A3B fast locally, for chat, coding agents (Pi Harness / Pi GUI) or any OpenAI / Anthropic API client.
+- GPU: NVIDIA RTX 30 / 40 / 50 series (CUDA sm_86, sm_89, sm_120), ~12 GB VRAM recommended.
+- CPU & RAM: modern 8+ core x86-64 with AVX2 (x86-64-v3), 32 GB RAM, Windows 10/11.
+- Goal: run Qwen4-35B-A3B fast locally (32K-256K context with BasinKV, DFlash2 drafter, optional vision) for chat, coding agents (Damask Harness / Pi GUI), or OpenAI/Anthropic API clients.
 
 ## When not to
-- Older or non-NVIDIA GPUs, Linux, macOS, less than 32 GB RAM, other models. Use upstream PolyStrata (https://github.com/simplexai-labs/PolyStrata) or llama.cpp instead.
+- Pre-RTX-30 NVIDIA GPUs, AMD/Intel/Apple GPUs, Linux, macOS, <24-32 GB RAM, or other model families. Use upstream PolyStrata (https://github.com/simplexai-labs/PolyStrata) or llama.cpp instead.
 
-## Measured (2026-12-05, RTX 5070 12 GB, Ryzen 9 5900X, 32 GB DDR4, Unsloth UD-IQ4_XS)
-- Short answers, warm: 134-147 tok/s (32K), 139-157 with the DFlash2 drafter, 142-146 (64K), 109-116 (128K, BasinKV).
-- Long tasks: 90-110 tok/s on average.
-- First request after loading: 39-49 tok/s. VRAM in use: 10.4 GiB.
-- Not measured: llama.cpp on the same card, the UD-Q4_K_XL file. Output is not bit-exact between runs.
+## Architecture & RAM optimizations (2026-12-08)
+- Chunked 2 MiB Windows MEM_LARGE_PAGES PoolArena (256->64->16->8 MiB chunks, up to 11.4 GiB / 100% RAM pool), full RAM budget, async D2H eviction into RAM pool, free_slots priority.
+- _R4 4-row interleaved IQ4_XS layout in RAM pool (+53-58% 1T cold DDR4 throughput in dot_x4_bench, zero extra copies on D2H/H2D; STRATA_R4_POOL=0/1).
+- Multi-token mk12_dot_iq4_xs_q8_K_x4_xm / _r4_q8_K_x4_xm (m=1..4) and gate+up shared Q8_K load kernels (gu_x4), plus inverted down loop order (kRowsPerDownTask=32).
+- Dual-CCD work-stealing batch scheduler in pool.rs (STRATA_POOL_CCD=0/1) + T-MAC AVX2 NT=4/NT=3 tiling.
 
-## Use
-- Start: Damask-START.bat (menu) or win\start-damask.cmd iq4-32k | iq4-df2 | iq4-64k | iq4-128k. Stop: win\stop-damask.cmd.
-- API base: http://127.0.0.1:8080/v1 (chat/completions, responses, messages).
+## Measured (RTX 5070 12 GB, Ryzen 9 5900X, 32 GB DDR4-3200, Unsloth UD-IQ4_XS)
+- Warm server presets (2026-12-05): 134-147 tok/s (32K), 139-157 tok/s with DFlash2, 142-146 (64K), 109-116 (128K, BasinKV), 90-110 tok/s avg on long coding tasks; 10.4 GiB VRAM used.
+- One-shot 256-tok controlled A/B upgrade (2026-12-08): 92.12-95.14 tok/s avg 94.08 tok/s (+78.6% vs 52.67 tok/s baseline); CPU wall 1.49-1.65 ms/tok (down from 14.58-16.97 ms/tok); effective RAM bandwidth 21.3-21.4 GB/s (up from 2.2-2.3 GB/s); load time 9.3-12.2 s (down from 23.6-23.8 s). Single-CCD (--threads 6): 91.59-94.03 tok/s (STD) / 78.77-86.00 tok/s (DFlash2).
+- Determinism: --deterministic provides 0-ULP bit-exact greedy repeatability across runs (verified with STRATA_R4_POOL=1 and 0).
+- Not measured: llama.cpp comparison on the same card, UD-Q4_K_XL speed. Default non-deterministic runs are not bit-exact without --deterministic.
+
+## Use & CLI
+- Start: Damask-START.bat or win\start-damask.cmd <preset>
+  Presets: iq4-32k, iq4-64k, iq4-128k, iq4-256k, iq4-df2, q4-32k, abl-32k, abl-64k, abl-128k, abl-256k
+- Stop: win\stop-damask.cmd
+- API base: http://127.0.0.1:8080/v1 (chat/completions, responses, messages)
+- Env switches: STRATA_R4_POOL=0/1 (default 1), STRATA_POOL_CCD=0/1 (default 1), STRATA_CPU_DETAIL=1
 - Request option reasoning_budget_tokens caps thinking.
-- Build: mk12-build.bat (CUDA Toolkit 13, MSVC 2019/2022, Rust). Prebuilt strata-poly.exe is attached to the GitHub release.
+- Build: mk12-build.bat (CUDA Toolkit 13, MSVC 2019/2022, Rust; MK12_CUDA_ARCHS=120 for RTX 50-only fast build).
 
 ## Links
 - Repository: https://github.com/maximus2526/Damask
-- README with all numbers: https://github.com/maximus2526/Damask/blob/main/README.md
+- README with all benchmarks: https://github.com/maximus2526/Damask/blob/main/README.md
 - Video: https://www.youtube.com/shorts/jqXhdeAawDY

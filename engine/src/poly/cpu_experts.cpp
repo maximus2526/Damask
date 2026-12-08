@@ -44,7 +44,7 @@ long long ns_now() {
 // idle at the end of every layer: 64 rows gave Tiel's 512-row experts 8 tasks each, and its down products 32 tasks.
 constexpr int kRowsPerTask = 32;
 constexpr int kRowsStep = 4;   // a gate and up task's rows are a multiple of this, from it up to kRowsPerTask
-constexpr int kRowsPerDownTask = 16;
+constexpr int kRowsPerDownTask = 32;
 constexpr int kRowsOnCaller = 4;   // up to this many rows' activations are quantized by the caller's thread
 constexpr int kSpinsBeforeSleep = 4000;   // short spin (~120-200 us) before sleeping so host/control threads aren't starved
 
@@ -500,8 +500,47 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                         as[k] = actp + (size_t) experts[byp[i + k]].row * a_bytes;
                         aus[k] = actup + (size_t) experts[byp[i + k]].row * au_step;
                     }
-                    products(tg, n_embd, nr, m, gs, gate, gu_row, as);
-                    products(tu, n_embd, nr, m, us, up, u_row, aus);
+                    if (nr == 4 && gu_type == (int) Q::Type::IQ4_XS && u_type == (int) Q::Type::IQ4_XS) {
+                        if (m == 1) {
+                            float g4[4], u4[4];
+                            if (e.r4_packed) {
+                                mk12_dot_iq4_xs_r4_q8_K_gu_x4(n_embd, g4, u4, gate, up, as[0]);
+                            } else {
+                                mk12_dot_iq4_xs_q8_K_gu_x4(n_embd, g4, u4, gate, up, gu_row, as[0]);
+                            }
+                            for (int q = 0; q < 4; ++q) {
+                                gs[q][0] = g4[q];
+                                us[q][0] = u4[q];
+                            }
+                        } else {
+                            for (int k0 = 0; k0 < m; k0 += 4) {
+                                const int step = std::min(4, m - k0);
+                                const void* a4[4] = {
+                                    as[k0],
+                                    as[k0 + (step > 1 ? 1 : 0)],
+                                    as[k0 + (step > 2 ? 2 : 0)],
+                                    as[k0 + (step > 3 ? 3 : 0)],
+                                };
+                                float go[16], uo[16];
+                                if (e.r4_packed) {
+                                    mk12_dot_iq4_xs_r4_q8_K_x4_xm(n_embd, step, go, gate, a4[0], a4[1], a4[2], a4[3]);
+                                    mk12_dot_iq4_xs_r4_q8_K_x4_xm(n_embd, step, uo, up, a4[0], a4[1], a4[2], a4[3]);
+                                } else {
+                                    mk12_dot_iq4_xs_q8_K_x4_xm(n_embd, step, go, gate, gu_row, a4[0], a4[1], a4[2], a4[3]);
+                                    mk12_dot_iq4_xs_q8_K_x4_xm(n_embd, step, uo, up, u_row, a4[0], a4[1], a4[2], a4[3]);
+                                }
+                                for (int k = 0; k < step; ++k) {
+                                    for (int q = 0; q < 4; ++q) {
+                                        gs[q][k0 + k] = go[k * 4 + q];
+                                        us[q][k0 + k] = uo[k * 4 + q];
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        products(tg, n_embd, nr, m, gs, gate, gu_row, as);
+                        products(tu, n_embd, nr, m, us, up, u_row, aus);
+                    }
                     for (int k = 0; k < m; ++k, ++i) {
                         const int j = byp[i];
                         if (situ_beta <= 0.f && !gelu && e.gate_scale == 1.f && e.up_scale == 1.f) {
@@ -603,17 +642,43 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                     for (int r = r0; r < r1;) {
                         const int nr = td.x4 && r + 4 <= r1 ? 4 : 1;
                         const uint8_t* down = e.down + (size_t) r * d_row;
-                        for (int i = i0; i < i1; ++i) {
-                            const int j = byp[i];
-                            const uint8_t* hj = hqp + (size_t) j * h_bytes;
-                            if (nr == 4) {
+                        if (nr == 4 && d_type == (int) Q::Type::IQ4_XS && e.r4_packed) {
+                            if (i1 - i0 == 1) {
+                                const int j = byp[i0];
                                 float o[4];
-                                td.x4(n_ff, o, down, d_row, hj);
+                                mk12_dot_iq4_xs_r4_q8_K_x4(n_ff, o, down, hqp + (size_t) j * h_bytes);
                                 for (int q = 0; q < 4; ++q) tile_one[(size_t) (r - r0 + q) * n + j] = o[q];
                             } else {
-                                float o1 = 0.f;
-                                td.dot(n_ff, &o1, down, hj);
-                                tile_one[(size_t) (r - r0) * n + j] = o1;
+                                for (int i = i0; i < i1;) {
+                                    const int step = std::min(4, i1 - i);
+                                    const void* a4[4] = {
+                                        hqp + (size_t) byp[i] * h_bytes,
+                                        hqp + (size_t) byp[i + (step > 1 ? 1 : 0)] * h_bytes,
+                                        hqp + (size_t) byp[i + (step > 2 ? 2 : 0)] * h_bytes,
+                                        hqp + (size_t) byp[i + (step > 3 ? 3 : 0)] * h_bytes,
+                                    };
+                                    float o[16];
+                                    mk12_dot_iq4_xs_r4_q8_K_x4_xm(n_ff, step, o, down, a4[0], a4[1], a4[2], a4[3]);
+                                    for (int k = 0; k < step; ++k) {
+                                        const int j = byp[i + k];
+                                        for (int q = 0; q < 4; ++q) tile_one[(size_t) (r - r0 + q) * n + j] = o[k * 4 + q];
+                                    }
+                                    i += step;
+                                }
+                            }
+                        } else {
+                            for (int i = i0; i < i1; ++i) {
+                                const int j = byp[i];
+                                const uint8_t* hj = hqp + (size_t) j * h_bytes;
+                                if (nr == 4) {
+                                    float o[4];
+                                    td.x4(n_ff, o, down, d_row, hj);
+                                    for (int q = 0; q < 4; ++q) tile_one[(size_t) (r - r0 + q) * n + j] = o[q];
+                                } else {
+                                    float o1 = 0.f;
+                                    td.dot(n_ff, &o1, down, hj);
+                                    tile_one[(size_t) (r - r0) * n + j] = o1;
+                                }
                             }
                         }
                         r += nr;
@@ -632,47 +697,70 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             return;
         }
 
-        static thread_local std::vector<float> one;   // an output value of every use, for each of up to four rows
-        one.resize((size_t) 4 * n);
-        for (int r = r0; r < r1;) {
-            const int nr = td.x4 && r + 4 <= r1 ? 4 : 1;   // four rows a call where the format has a four-row kernel
-            for (int u = 0; u < n_run; ++u) {
-                const uint8_t* down = experts[byp[runp[u]]].down + (size_t) r * d_row;
-                if (multirow_down && rows > 1 && nr == 1 && td.dots && runp[u + 1] - runp[u] > 1) {
-                    for (int i = runp[u]; i < runp[u + 1];) {
-                        const int m = std::min(kUses, runp[u + 1] - i);
-                        const void* a[kUses];
-                        float o[kUses];
-                        for (int k = 0; k < m; ++k) a[k] = hqp + (size_t) byp[i + k] * h_bytes;
-                        td.dots(n_ff, m, o, down, a);
-                        for (int k = 0; k < m; ++k) one[(size_t) byp[i + k]] = o[k];
-                        i += m;
-                    }
-                    continue;
-                }
-                for (int i = runp[u]; i < runp[u + 1]; ++i) {
-                    const int j = byp[i];
-                    const uint8_t* hj = hqp + (size_t) j * h_bytes;
-                    if (nr == 4) {
+        static thread_local std::vector<float> one;   // an output value of every use, for each row in r0..r1
+        one.resize((size_t) d_per * n);
+        // Outer loop over unique experts u so each expert's down matrix is streamed linearly through DRAM/L2.
+        for (int u = 0; u < n_run; ++u) {
+            const int i0 = runp[u], i1 = runp[u + 1];
+            const CpuExpert& e = experts[byp[i0]];
+            const uint8_t* down_base = e.down;
+            for (int r = r0; r < r1;) {
+                const int nr = td.x4 && r + 4 <= r1 ? 4 : 1;
+                const uint8_t* down = down_base + (size_t) r * d_row;
+                const int roff = r - r0;
+                if (nr == 4 && d_type == (int) Q::Type::IQ4_XS && ((i1 - i0) >= 2 || e.r4_packed)) {
+                    if (i1 - i0 == 1) {
+                        const int j = byp[i0];
                         float o[4];
-                        td.x4(n_ff, o, down, d_row, hj);
-                        for (int q = 0; q < 4; ++q) one[(size_t) q * n + j] = o[q];
+                        mk12_dot_iq4_xs_r4_q8_K_x4(n_ff, o, down, hqp + (size_t) j * h_bytes);
+                        for (int q = 0; q < 4; ++q) one[(size_t) (roff + q) * n + j] = o[q];
                     } else {
-                        td.dot(n_ff, one.data() + j, down, hj);
+                        for (int i = i0; i < i1;) {
+                            const int step = std::min(4, i1 - i);
+                            const void* a4[4] = {
+                                hqp + (size_t) byp[i] * h_bytes,
+                                hqp + (size_t) byp[i + (step > 1 ? 1 : 0)] * h_bytes,
+                                hqp + (size_t) byp[i + (step > 2 ? 2 : 0)] * h_bytes,
+                                hqp + (size_t) byp[i + (step > 3 ? 3 : 0)] * h_bytes,
+                            };
+                            float o[16];
+                            if (e.r4_packed) {
+                                mk12_dot_iq4_xs_r4_q8_K_x4_xm(n_ff, step, o, down, a4[0], a4[1], a4[2], a4[3]);
+                            } else {
+                                mk12_dot_iq4_xs_q8_K_x4_xm(n_ff, step, o, down, d_row, a4[0], a4[1], a4[2], a4[3]);
+                            }
+                            for (int k = 0; k < step; ++k) {
+                                const int j = byp[i + k];
+                                for (int q = 0; q < 4; ++q) one[(size_t) (roff + q) * n + j] = o[k * 4 + q];
+                            }
+                            i += step;
+                        }
+                    }
+                } else {
+                    for (int i = i0; i < i1; ++i) {
+                        const int j = byp[i];
+                        const uint8_t* hj = hqp + (size_t) j * h_bytes;
+                        if (nr == 4) {
+                            float o[4];
+                            td.x4(n_ff, o, down, d_row, hj);
+                            for (int q = 0; q < 4; ++q) one[(size_t) (roff + q) * n + j] = o[q];
+                        } else {
+                            td.dot(n_ff, &one[(size_t) roff * n + j], down, hj);
+                        }
                     }
                 }
+                r += nr;
             }
-            // a token's sum in the order its experts were given: the order it has in a call of its own
-            for (int q = 0; q < nr; ++q) {
-                const float* s = one.data() + (size_t) q * n;
-                int j = 0;
-                for (int row = 0; row < rows; ++row) {
-                    float acc = 0.f;
-                    for (; j < n && experts[j].row == row; ++j) acc += experts[j].weight * s[j];
-                    out[(size_t) row * n_embd + r + q] = acc;
-                }
+        }
+        // a token's sum in the order its experts were given: the order it has in a call of its own
+        for (int q = 0; q < span; ++q) {
+            const float* s = one.data() + (size_t) q * n;
+            int j = 0;
+            for (int row = 0; row < rows; ++row) {
+                float acc = 0.f;
+                for (; j < n && experts[j].row == row; ++j) acc += experts[j].weight * s[j];
+                out[(size_t) row * n_embd + r0 + q] = acc;
             }
-            r += nr;
         }
     });
 }

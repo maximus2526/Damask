@@ -110,7 +110,8 @@ $models = @(
 $contexts = @(
     @{ Key = '32k'; Label = '32K   (32768, fast: Q8_0 KV, the Pi default)'; Ctx = 32768; Extra = @() },
     @{ Key = '64k'; Label = '64K   (65536, longer Pi sessions)'; Ctx = 65536; Extra = @() },
-    @{ Key = '128k'; Label = '128K  (131072, BasinKV sparse KV offload)'; Ctx = 131072; Extra = @('--basinkv') }
+    @{ Key = '128k'; Label = '128K  (131072, BasinKV sparse KV offload)'; Ctx = 131072; Extra = @('--basinkv') },
+    @{ Key = '256k'; Label = '256K  (262144, BasinKV sparse KV offload)'; Ctx = 262144; Extra = @('--basinkv') }
 )
 if ($df2Path) { $contexts += @{ Key = 'df2'; Label = '32K + DFlash2 drafter (fastest on code)'; Ctx = 32768; Extra = @('--dflash2', $df2Path) } }
 $contexts += @{ Key = 'exact'; Label = '32K bit-exact (no tail-skip, no defer)'; Ctx = 32768; Extra = @('--tail-skip', '0', '--defer-rank', 'off') }
@@ -133,7 +134,7 @@ if ($Choice) {
     $model = $models | Where-Object { $_.Key -eq $mk } | Select-Object -First 1
     $context = $contexts | Where-Object { $_.Key -eq $ck } | Select-Object -First 1
     if (-not $model) { Write-Host "  unknown model '$mk' (q4, iq4, abl)" -ForegroundColor Red; exit 1 }
-    if (-not $context) { Write-Host "  unknown context '$ck' (32k, 64k, 128k, df2, exact)" -ForegroundColor Red; exit 1 }
+    if (-not $context) { Write-Host "  unknown context '$ck' (32k, 64k, 128k, 256k, df2, exact)" -ForegroundColor Red; exit 1 }
     $visionMode = if ($Vision) { $Vision.ToLower() } elseif ($env:DAMASK_VISION) { $env:DAMASK_VISION.ToLower() } else { 'auto' }
 }
 
